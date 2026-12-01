@@ -155,6 +155,9 @@ function viewOf(g) {
   for (const k of ['order', 'pinned', 'hidden']) g.view[k] = g.view[k] || [];
   g.view.filters = g.view.filters || {};
   for (const k of ['realms', 'factions', 'races', 'classes']) g.view.filters[k] = g.view.filters[k] || [];
+  g.view.mail = g.view.mail || {};
+  g.view.mail.bankAltKey = g.view.mail.bankAltKey || null;
+  g.view.mail.kinds = g.view.mail.kinds || [];
   return g.view;
 }
 
@@ -523,7 +526,7 @@ function renderCharacter(c) {
     <section class="hero">
       <div>
         <h1><span class="cls-ink">${esc(c.firstName)}</span>${c.surname ? ` <span class="surname">${esc(c.surname)}</span>` : ''}</h1>
-        <div class="who">Level <b class="num">${c.level}</b> ${esc(c.race)} <b>${esc(c.className)}</b>${c.faction !== 'Unknown' ? `, ${esc(c.faction)}` : ''}${c.realm ? `, ${esc(c.realm)}` : ''}</div>
+        <div class="who">Level <b class="num">${c.level}</b> ${esc(c.race)} <b>${esc(c.className)}</b>${c.faction !== 'Unknown' ? `, ${esc(c.faction)}` : ''}</div>
       </div>
       <div>
         <div class="gold-big">${coins(c.money)}</div>
@@ -1289,6 +1292,73 @@ async function renderOpportunities() {
   draw();
 }
 
+// ---------- mail (bank-alt routing) ----------
+const MAIL_KINDS = [
+  ['tradeGoods', 'Trade Goods'],
+  ['reagents', 'Reagents'],
+  ['boeGear', 'Bind on Equip Gear'],
+];
+
+function openMail() {
+  openSheet('Mail', '<p class="note">Loading…</p>');
+  renderMail();
+}
+
+async function renderMail() {
+  const g = cur();
+  if (!g) {
+    sheetBody.innerHTML = '<p class="note">Add a game in Settings first.</p>';
+    return;
+  }
+  const view = viewOf(g);
+
+  const draw = async () => {
+    let jobs = [];
+    try {
+      jobs = await api('GET', `/api/mail/${encodeURIComponent(g.id)}`);
+    } catch (e) {
+      sheetBody.innerHTML = `<p class="note">${esc(e.message)}</p>`;
+      return;
+    }
+
+    const settingsHtml = `
+      <div class="profit-controls">
+        <label>Bank alt <select id="mail-bankalt">
+          <option value=""${view.mail.bankAltKey ? '' : ' selected'}>Off</option>
+          ${g.characters.map((c) => `<option value="${esc(c.key)}"${view.mail.bankAltKey === c.key ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}
+        </select></label>
+        ${MAIL_KINDS.map(([k, label]) => `<label class="checkbox"><input type="checkbox" data-mail-kind="${k}"${view.mail.kinds.includes(k) ? ' checked' : ''}> ${esc(label)}</label>`).join('')}
+      </div>`;
+
+    const list = jobs.flatMap((job) => job.items.map((r) => `
+      <li class="profit-row">
+        ${icon({ icon: r.icon, quality: r.quality })}
+        <span class="who"><b>${esc(r.name)}</b><span class="hint">${esc(job.character)} → ${esc(job.recipient)}</span></span>
+        <span class="amt">x${r.count}</span>
+      </li>`)).join('');
+
+    sheetBody.innerHTML = `
+      <div class="group">
+        <p class="hint">Items sitting in bags (never the bank — only what you're carrying can be mailed) that match the kinds below, grouped by who should mail them to your bank alt. Nothing is sent automatically; this just says what's waiting.</p>
+        ${settingsHtml}
+        <ul class="profit-list">${list || `<p class="note">${view.mail.bankAltKey ? 'Nothing waiting to be mailed.' : 'Pick a bank alt and at least one kind above.'}</p>`}</ul>
+      </div>`;
+
+    $('#mail-bankalt').addEventListener('change', (e) => {
+      view.mail.bankAltKey = e.target.value || null;
+      saveView(g);
+      draw();
+    });
+    sheetBody.querySelectorAll('[data-mail-kind]').forEach((el) => el.addEventListener('change', (e) => {
+      const k = e.target.dataset.mailKind;
+      view.mail.kinds = e.target.checked ? [...view.mail.kinds, k] : view.mail.kinds.filter((x) => x !== k);
+      saveView(g);
+      draw();
+    }));
+  };
+  draw();
+}
+
 sheetBody.addEventListener('click', async (e) => {
   const t = e.target.closest('button');
   if (!t) return;
@@ -1428,6 +1498,7 @@ $('#queue-btn').addEventListener('click', openQueue);
 $('#realm-status-btn').addEventListener('click', openRealmStatus);
 $('#profit-btn').addEventListener('click', openProfit);
 $('#opportunities-btn').addEventListener('click', openOpportunities);
+$('#mail-btn').addEventListener('click', openMail);
 
 // ---------- data + live updates ----------
 const statusEl = $('#status');

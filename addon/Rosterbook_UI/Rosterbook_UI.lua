@@ -1158,7 +1158,7 @@ end
 Tabs.opportunities = function()
   local rows = {}
   for _, r in ipairs(RosterbookOpportunities.GetRows()) do
-    local actionLabel = r.bestAction == "disenchant" and "Disenchant" or "Sell AH"
+    local actionLabel = r.bestAction == "disenchant" and "Disenchant" or (r.bestAction == "vendor" and "Sell Vendor" or "Sell AH")
     local tooltip = { r.itemName, r.character }
     if r.priceTrendPct then
       local pct = math.floor(math.abs(r.priceTrendPct) + 0.5)

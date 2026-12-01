@@ -1,0 +1,10 @@
+## Interface: 120105, 16001
+## Title: RosterBook Snipe
+## Notes: Adds a tab to the Auction House for buying listings priced well under their known vendor value, with one-click batch buying for stackable reagents and auto-selling what it bought at the next vendor visit.
+## Author: Bob
+## Version: 0.1.0
+## SavedVariables: RosterbookSnipeDB
+## OptionalDeps: Auctionator
+## Category: Inventory
+
+RosterbookSnipe.lua

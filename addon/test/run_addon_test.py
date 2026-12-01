@@ -88,7 +88,8 @@ function GetInventoryItemID(_, slot)
 end
 function GetInventoryItemQuality(_, slot) local e = equipped[slot]; return e and e[3] end
 function GetInventoryItemTexture(_, slot) return 135000 + slot end
-function GetItemInfo(l) return "x", l, 2, 5 end
+-- 11th return is vendor sell price, 14th is bindType (1 = soulbound/on pickup).
+function GetItemInfo(l) return "x", l, 2, 5, 1, "x", "x", 1, "", 0, 12, 0, 0, 1 end
 -- itemID -> classID, subClassID, equipLoc (Enum.ItemClass values)
 local cats = {
   [6948] = { 15, 0 }, [2589] = { 7, 5 }, [774] = { 7, 4 }, [765] = { 7, 9 }, [210930] = { 7, 7 },
@@ -219,10 +220,11 @@ GetNumTradeSkills, GetTradeSkillInfo, GetTradeSkillLine = nil, nil, nil
 ExpandFactionHeader, CollapseFactionHeader = nil, nil
 function GetAverageItemLevel() return 612.4, 610.8 end
 C_Item = {
+  -- 11th return is vendor sell price, 14th is bindType (1 = soulbound/on pickup).
   GetItemInfo = function(l)
     if l == 2840 then return "Khorium Ore", l, 4, 610 end
     if l == 9999 then return "Unloaded Reagent", l, 4, 610 end
-    return "x", l, 4, 610
+    return "x", l, 4, 610, 1, "x", "x", 1, "", 0, 12, 0, 0, 1
   end,
   GetItemIconByID = function(id)
     -- id 9999 proves a reagent whose item data hasn't loaded locally yet

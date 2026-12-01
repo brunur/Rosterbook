@@ -68,6 +68,7 @@ pub struct ViewPrefs {
     pub pinned: Vec<String>,
     pub hidden: Vec<String>,
     pub filters: Filters,
+    pub mail: MailRules,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -77,6 +78,18 @@ pub struct Filters {
     pub factions: Vec<String>,
     pub races: Vec<String>,
     pub classes: Vec<String>,
+}
+
+/// Which character is the account's bank alt, and what gets auto-routed to
+/// it — see `mail::plan`. `kinds` holds `mail::Kind::key()` strings rather
+/// than the enum itself, so this settings shape never needs to know that
+/// module's types; an unrecognized key is just ignored at plan time.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MailRules {
+    /// Character key (GUID) of the bank alt. `None` turns routing off.
+    pub bank_alt_key: Option<String>,
+    pub kinds: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

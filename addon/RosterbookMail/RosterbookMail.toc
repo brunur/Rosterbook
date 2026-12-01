@@ -1,0 +1,9 @@
+## Interface: 120105, 16001
+## Title: RosterBook Mail
+## Notes: Holds the bank-alt mail routing the RosterBook desktop app computes, for the in-game Mail tab to read. Does nothing on its own — install and run the desktop app to populate it.
+## Author: Bob
+## Version: 0.1.0
+## SavedVariables: RosterbookMailDB
+## Category: Inventory
+
+RosterbookMail.lua

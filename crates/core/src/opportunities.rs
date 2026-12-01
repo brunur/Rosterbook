@@ -7,7 +7,8 @@
 //! or to disenchant) needs item quality/level/class data for items nobody's
 //! looked at — this app has no such lookup (model data only covers items
 //! the add-on has already seen client-side), so that's left for later
-//! rather than guessed at here.
+//! rather than guessed at here. (The in-game `RosterbookSnipe` add-on covers
+//! AH-wide buying on its own, live, with no desktop-app involvement.)
 
 use crate::ah;
 use crate::ah::history::{self, History};
@@ -21,6 +22,11 @@ use std::collections::HashMap;
 /// Enum.ItemClass numeric IDs, same fallback values `RosterbookDisenchant.lua` uses.
 const CLASS_WEAPON: i64 = 2;
 const CLASS_ARMOR: i64 = 4;
+
+/// Enum.ItemBind numeric IDs. A soulbound (bind-on-pickup) item can never be
+/// listed on the AH, only sold to a vendor; a bind-on-equip item is still
+/// tradeable (and thus AH-sellable) as long as it hasn't been worn.
+const BIND_ON_PICKUP: i64 = 1;
 
 /// How far back a price trend looks.
 const TREND_WINDOW_DAYS: i64 = 14;
@@ -59,10 +65,9 @@ pub struct ItemDisposal {
     pub class_id: Option<i64>,
     pub subclass_id: Option<i64>,
     pub equip_loc: Option<String>,
-    /// What a vendor pays, in copper. Always `None` today: the add-on only
-    /// exports a vendor price for recipe outputs, not arbitrary bag items —
-    /// showing a vendor option would mean guessing one, so it's left out
-    /// rather than faked.
+    /// What a vendor pays, in copper. Only ever `Some` for a soulbound item
+    /// (the AH isn't an option for those); `None` otherwise, or when the
+    /// client hasn't cached a sell price for this item locally yet.
     pub vendor_price: Option<i64>,
     pub ah_price: Option<i64>,
     /// Withheld (not zero) until there's enough price history to mean
@@ -89,7 +94,9 @@ pub fn rank_disposals(
     for character in &game.characters {
         let (realm, prices) = ah::resolve_realm(prices_by_realm, &character.realm).unwrap_or((character.realm.as_str(), &empty));
         for item in owned_items(character) {
-            let ah_price = prices.get(&item.id).map(|p| p.min_buyout);
+            let is_soulbound = item.bind_type == Some(BIND_ON_PICKUP);
+            let ah_price = (!is_soulbound).then(|| prices.get(&item.id).map(|p| p.min_buyout)).flatten();
+            let vendor_price = is_soulbound.then_some(item.vendor_price).flatten();
             let price_trend = features::enabled("price_history")
                 .then(|| {
                     ah_price.and_then(|price| {
@@ -106,6 +113,12 @@ pub fn rank_disposals(
             if let Some(p) = ah_price {
                 best_action = "ah";
                 best_value = p;
+            }
+            if let Some(v) = vendor_price {
+                if v > best_value {
+                    best_action = "vendor";
+                    best_value = v;
+                }
             }
             if let Some(d) = &disenchant {
                 if d.value > best_value {
@@ -128,7 +141,7 @@ pub fn rank_disposals(
                 class_id: item.class_id,
                 subclass_id: item.subclass_id,
                 equip_loc: item.equip_loc.clone(),
-                vendor_price: None,
+                vendor_price,
                 ah_price,
                 price_trend,
                 disenchant,
@@ -157,7 +170,7 @@ pub fn to_lua_sync(rows: &[ItemDisposal], now: i64) -> String {
     writeln!(out, "  generatedAt = {now},").unwrap();
     writeln!(out, "  rows = {{").unwrap();
     for r in rows.iter().take(SYNC_ROW_LIMIT) {
-        writeln!(out, "    {{ character = {}, realm = {}, itemId = {}, itemName = {}, icon = {}, quality = {}, count = {}, classId = {}, subclassId = {}, equipLoc = {}, ahPrice = {}, priceTrendPct = {}, disenchantValue = {}, disenchantConfidence = {}, bestAction = {}, bestValue = {} }},",
+        writeln!(out, "    {{ character = {}, realm = {}, itemId = {}, itemName = {}, icon = {}, quality = {}, count = {}, classId = {}, subclassId = {}, equipLoc = {}, ahPrice = {}, vendorPrice = {}, priceTrendPct = {}, disenchantValue = {}, disenchantConfidence = {}, bestAction = {}, bestValue = {} }},",
             lua_str(&r.character),
             lua_str(&r.realm),
             r.item_id,
@@ -169,6 +182,7 @@ pub fn to_lua_sync(rows: &[ItemDisposal], now: i64) -> String {
             lua_opt_num(r.subclass_id),
             lua_opt_str(r.equip_loc.as_deref()),
             lua_opt_num(r.ah_price),
+            lua_opt_num(r.vendor_price),
             lua_opt_f64(r.price_trend.map(|t| t.pct_vs_average)),
             lua_opt_num(r.disenchant.as_ref().map(|d| d.value)),
             lua_opt_str(r.disenchant.as_ref().map(|d| d.confidence)),
@@ -271,6 +285,8 @@ mod tests {
             equip_loc: equip_loc.map(str::to_string),
             icon: None,
             slot_name: None,
+            bind_type: None,
+            vendor_price: None,
         }
     }
 
@@ -438,6 +454,59 @@ mod tests {
     }
 
     #[test]
+    fn soulbound_items_never_get_an_ah_price_but_can_sell_to_a_vendor() {
+        let mut it = item(100, 2, Some(CLASS_ARMOR), Some("INVTYPE_WAIST"));
+        it.bind_type = Some(BIND_ON_PICKUP);
+        it.vendor_price = Some(42);
+        let game = GameData { characters: vec![character("Faashri", vec![it])], ..Default::default() };
+        let mut prices = PriceTable::new();
+        prices.insert(100, price(500)); // an AH price exists, but shouldn't be used
+        let by_realm = HashMap::from([("Area 52".to_string(), prices)]);
+
+        let ranked = rank_disposals(&game, &DisenchantData::default(), &by_realm, &History::new(), 0);
+        assert_eq!(ranked.len(), 1);
+        assert!(ranked[0].ah_price.is_none(), "soulbound items aren't AH-sellable");
+        assert_eq!(ranked[0].vendor_price, Some(42));
+        assert_eq!(ranked[0].best_action, "vendor");
+        assert_eq!(ranked[0].best_value, 42);
+    }
+
+    #[test]
+    fn soulbound_item_with_no_vendor_price_falls_back_to_disenchant() {
+        let mut it = item(2851, 2, Some(CLASS_ARMOR), Some("INVTYPE_WAIST"));
+        it.bind_type = Some(BIND_ON_PICKUP);
+        let game = GameData { characters: vec![character("Faashri", vec![it])], ..Default::default() };
+        let mut prices = PriceTable::new();
+        prices.insert(2851, price(500)); // an AH price exists, but shouldn't be used
+        prices.insert(10938, price(1000));
+        let by_realm = HashMap::from([("Area 52".to_string(), prices)]);
+
+        let mut dd = DisenchantData::default();
+        dd.yields.insert(2851, DisenchantYield { n: 2, mats: vec![(10938, 1.5)] });
+
+        let ranked = rank_disposals(&game, &dd, &by_realm, &History::new(), 0);
+        assert_eq!(ranked.len(), 1);
+        assert!(ranked[0].ah_price.is_none());
+        assert!(ranked[0].vendor_price.is_none());
+        assert_eq!(ranked[0].best_action, "disenchant");
+    }
+
+    #[test]
+    fn bind_on_equip_items_stay_ah_sellable() {
+        let mut it = item(100, 2, Some(CLASS_ARMOR), Some("INVTYPE_WAIST"));
+        it.bind_type = Some(2); // Enum.ItemBind.OnEquip
+        let game = GameData { characters: vec![character("Faashri", vec![it])], ..Default::default() };
+        let mut prices = PriceTable::new();
+        prices.insert(100, price(500));
+        let by_realm = HashMap::from([("Area 52".to_string(), prices)]);
+
+        let ranked = rank_disposals(&game, &DisenchantData::default(), &by_realm, &History::new(), 0);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].best_action, "ah");
+        assert_eq!(ranked[0].ah_price, Some(500));
+    }
+
+    #[test]
     fn realm_is_carried_through_to_the_row() {
         let game = GameData {
             characters: vec![character("Faashri", vec![item(100, 2, Some(CLASS_ARMOR), Some("INVTYPE_WAIST"))])],
@@ -503,6 +572,7 @@ mod tests {
         assert_eq!(row["subclassId"], 10);
         assert_eq!(row["equipLoc"], "INVTYPE_2HWEAPON");
         assert_eq!(row["ahPrice"], 10313);
+        assert!(row["vendorPrice"].is_null());
         assert_eq!(row["priceTrendPct"], -12.5);
         assert_eq!(row["disenchantValue"], 225);
         assert_eq!(row["disenchantConfidence"], "exact");
@@ -531,4 +601,5 @@ mod tests {
         let vars = crate::lua::parse_saved_variables(&lua).expect("valid Lua");
         assert_eq!(vars["RosterbookOpportunitiesDB"]["rows"].as_array().unwrap().len(), SYNC_ROW_LIMIT);
     }
+
 }

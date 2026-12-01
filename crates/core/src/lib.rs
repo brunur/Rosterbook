@@ -7,6 +7,7 @@ pub mod detect;
 pub mod disenchant;
 pub mod features;
 pub mod lua;
+pub mod mail;
 pub mod model;
 pub mod opportunities;
 pub mod profit;

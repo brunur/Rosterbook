@@ -63,6 +63,19 @@ local function itemCategory(itemId)
   return classId, subclassId, (equipLoc and equipLoc ~= "") and equipLoc or nil
 end
 
+-- bindType: 1 = binds on pickup (soulbound already), 2 = binds on equip (still
+-- sellable on the AH until worn). sellPrice is what a vendor pays. Both come
+-- back nil until the client has cached this item's data locally.
+local function itemBindVendor(itemId)
+  if not (GetItemInfoCompat and itemId) then return nil, nil end
+  local ok, sellPrice, bindType = pcall(function()
+    local info = { GetItemInfoCompat(itemId) }
+    return info[11], info[14]
+  end)
+  if not ok then return nil, nil end
+  return sellPrice, bindType
+end
+
 local function itemFromLink(link)
   if not link then return nil end
   local id = tonumber(link:match("item:(%d+)"))
@@ -70,19 +83,18 @@ local function itemFromLink(link)
   return id, name
 end
 
--- Full display name. Forever adds an optional secondary (last) name.
+-- Full display name. Forever adds an optional surname — UnitName()'s normal
+-- second return value is the realm name, which is always nil for "player"
+-- (you're always on your own realm), so Forever repurposes that same slot
+-- to carry the surname instead (confirmed live: UnitName("player") returns
+-- "Roster", "Book" there). Safe on every other realm too, since that slot
+-- genuinely is always nil for the "player" unit everywhere else.
 local function playerName()
-  local first = UnitName("player")
-  local second
-  if C_PlayerInfo and C_PlayerInfo.GetSecondaryName then
-    local ok, v = pcall(C_PlayerInfo.GetSecondaryName)
-    if ok and type(v) == "string" and v ~= "" then second = v end
-  end
-  if second and not first:find(second, 1, true) then
+  local first, second = UnitName("player")
+  if second and second ~= "" then
     return first .. " " .. second, first, second
   end
-  local f, s = first:match("^(%S+)%s+(.+)$")
-  return first, f or first, s
+  return first, first, nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -176,6 +188,7 @@ local function readBag(bagId)
       local id, name = itemFromLink(link)
       id = (info and info.itemID) or id
       local classId, subclassId, equipLoc = itemCategory(id)
+      local sellPrice, bindType = itemBindVendor(id)
       bag.items[#bag.items + 1] = {
         slot = slot,
         id = id,
@@ -186,6 +199,8 @@ local function readBag(bagId)
         classId = classId,
         subclassId = subclassId,
         equipLoc = equipLoc,
+        bindType = bindType,
+        vendorPrice = (sellPrice and sellPrice > 0) and sellPrice or nil,
       }
     end
   end

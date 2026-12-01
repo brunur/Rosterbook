@@ -34,6 +34,37 @@ pub const OPPORTUNITIES_FILES: &[(&str, &str)] = &[
     ("RosterbookOpportunities.lua", include_str!("../../../addon/RosterbookOpportunities/RosterbookOpportunities.lua")),
 ];
 
+/// Holds the bank-alt mail routing the desktop app writes to its
+/// SavedVariables file, for the `Rosterbook_UI` Mail tab to read — installed
+/// alongside the core add-on the same way `RosterbookOpportunities` is.
+pub const MAIL_FOLDER: &str = "RosterbookMail";
+
+pub const MAIL_FILES: &[(&str, &str)] = &[
+    ("RosterbookMail.toc", include_str!("../../../addon/RosterbookMail/RosterbookMail.toc")),
+    ("RosterbookMail.lua", include_str!("../../../addon/RosterbookMail/RosterbookMail.lua")),
+];
+
+/// Auto-fills the bank alt/subject and auto-attaches items in the real Send
+/// Mail window, from what `RosterbookMail` computed — installed alongside it,
+/// since it's useless without that SavedVariables data to read.
+pub const MAIL_RUNNER_FOLDER: &str = "RosterbookMailRunner";
+
+pub const MAIL_RUNNER_FILES: &[(&str, &str)] = &[
+    ("RosterbookMailRunner.toc", include_str!("../../../addon/RosterbookMailRunner/RosterbookMailRunner.toc")),
+    ("RosterbookMailRunner.lua", include_str!("../../../addon/RosterbookMailRunner/RosterbookMailRunner.lua")),
+];
+
+/// Scans and buys underpriced AH listings live, straight off the real
+/// auction house — no desktop-app data involved. Installed alongside the
+/// core add-on; depends on Auctionator's `LibAHTab` library (declared as an
+/// optional dep in its own `.toc`), not bundled here.
+pub const SNIPE_FOLDER: &str = "RosterbookSnipe";
+
+pub const SNIPE_FILES: &[(&str, &str)] = &[
+    ("RosterbookSnipe.toc", include_str!("../../../addon/RosterbookSnipe/RosterbookSnipe.toc")),
+    ("RosterbookSnipe.lua", include_str!("../../../addon/RosterbookSnipe/RosterbookSnipe.lua")),
+];
+
 /// Version of the add-on bundled with this build of the app.
 pub fn bundled_version() -> String {
     toc_version(FILES[0].1).unwrap_or_else(|| "unknown".into())
@@ -119,6 +150,24 @@ pub fn install_disenchant(flavor_dir: &Path) -> anyhow::Result<()> {
 /// shape as `install_disenchant`.
 pub fn install_opportunities(flavor_dir: &Path) -> anyhow::Result<()> {
     install_files(flavor_dir, OPPORTUNITIES_FOLDER, OPPORTUNITIES_FILES)
+}
+
+/// Installs or updates the AH sniping add-on. Same best-effort shape as
+/// `install_disenchant`.
+pub fn install_snipe(flavor_dir: &Path) -> anyhow::Result<()> {
+    install_files(flavor_dir, SNIPE_FOLDER, SNIPE_FILES)
+}
+
+/// Installs or updates the mail-routing-sync add-on. Same best-effort shape
+/// as `install_opportunities`.
+pub fn install_mail(flavor_dir: &Path) -> anyhow::Result<()> {
+    install_files(flavor_dir, MAIL_FOLDER, MAIL_FILES)
+}
+
+/// Installs or updates the mail-runner add-on. Same best-effort shape as
+/// `install_mail`.
+pub fn install_mail_runner(flavor_dir: &Path) -> anyhow::Result<()> {
+    install_files(flavor_dir, MAIL_RUNNER_FOLDER, MAIL_RUNNER_FILES)
 }
 
 fn install_files(flavor_dir: &Path, folder: &str, files: &[(&str, &str)]) -> anyhow::Result<()> {
@@ -233,5 +282,27 @@ mod tests {
         let dir = flavor.join("Interface").join("AddOns").join(OPPORTUNITIES_FOLDER);
         assert!(dir.join("RosterbookOpportunities.toc").is_file());
         assert!(dir.join("RosterbookOpportunities.lua").is_file());
+    }
+
+    #[test]
+    fn installs_the_mail_runner_addon_alongside_the_core_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let flavor = tmp.path().join("_retail_");
+        std::fs::create_dir_all(flavor.join("WTF")).unwrap();
+        install_mail_runner(&flavor).unwrap();
+        let dir = flavor.join("Interface").join("AddOns").join(MAIL_RUNNER_FOLDER);
+        assert!(dir.join("RosterbookMailRunner.toc").is_file());
+        assert!(dir.join("RosterbookMailRunner.lua").is_file());
+    }
+
+    #[test]
+    fn installs_the_snipe_addon_alongside_the_core_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let flavor = tmp.path().join("_retail_");
+        std::fs::create_dir_all(flavor.join("WTF")).unwrap();
+        install_snipe(&flavor).unwrap();
+        let snipe_dir = flavor.join("Interface").join("AddOns").join(SNIPE_FOLDER);
+        assert!(snipe_dir.join("RosterbookSnipe.toc").is_file());
+        assert!(snipe_dir.join("RosterbookSnipe.lua").is_file());
     }
 }

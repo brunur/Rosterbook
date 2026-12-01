@@ -24,7 +24,7 @@ mod queue;
 mod realm_status;
 mod watch;
 
-use alt_ledger_core::{addon, ah, detect, disenchant, model, opportunities, profit, settings::{Device, GameConfig, ViewPrefs}, GameData, Settings};
+use alt_ledger_core::{addon, ah, detect, disenchant, mail, model, opportunities, profit, settings::{Device, GameConfig, ViewPrefs}, GameData, Settings};
 use axum::{
     body::Body,
     extract::{ConnectInfo, Path as UrlPath, Query, Request, State},
@@ -231,6 +231,26 @@ impl Inner {
         }
     }
 
+    /// Writes the current bank-alt mail routing into the `RosterbookMail`
+    /// add-on's own SavedVariables file. Same best-effort shape as
+    /// `sync_opportunities_addon`: no game folder, or the write failing,
+    /// just leaves the tab showing its last synced snapshot.
+    pub async fn sync_mail_addon(self: &Arc<Self>, id: &str) {
+        let Some(sv_dir) = self.settings.read().await.games.iter().find(|g| g.id == id).map(|g| g.saved_variables_dir.clone()) else {
+            return;
+        };
+        let Some(data) = self.games.read().await.get(id).cloned() else {
+            return;
+        };
+        let rules = self.settings.read().await.view(id).mail;
+        let jobs = mail::plan(&data, &rules);
+        let ts = now();
+        let result = tokio::task::spawn_blocking(move || std::fs::write(sv_dir.join("RosterbookMail.lua"), mail::to_lua_sync(&jobs, ts))).await;
+        if let Ok(Err(e)) = result {
+            eprintln!("Couldn't sync mail routing to the add-on: {e}");
+        }
+    }
+
     /// If item pictures are on, fetches any this game now needs, in the background.
     async fn queue_icons(self: &Arc<Self>, id: &str) {
         let flavor_dir = {
@@ -257,6 +277,7 @@ impl Inner {
             self.reload_game(&id).await;
             self.capture_prices(&id).await;
             self.sync_opportunities_addon(&id).await;
+            self.sync_mail_addon(&id).await;
         }
         self.rewatch().await;
     }
@@ -568,11 +589,12 @@ async fn put_view(
         if !allowed.contains(&view.sort.as_str()) {
             view.sort = "custom".into();
         }
-        settings.views.insert(game, view);
+        settings.views.insert(game.clone(), view);
     }
     if let Err(e) = s.save_settings().await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
+    s.sync_mail_addon(&game).await;
     s.bump();
     StatusCode::NO_CONTENT.into_response()
 }
@@ -669,6 +691,12 @@ async fn install_addon(Extension(role): Extension<Role>, Json(body): Json<Instal
             let _ = tokio::task::spawn_blocking(move || addon::install_disenchant(&dir)).await;
             let dir = body.flavor_dir.clone();
             let _ = tokio::task::spawn_blocking(move || addon::install_opportunities(&dir)).await;
+            let dir = body.flavor_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || addon::install_snipe(&dir)).await;
+            let dir = body.flavor_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || addon::install_mail(&dir)).await;
+            let dir = body.flavor_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || addon::install_mail_runner(&dir)).await;
             Json(json!({ "installed": version })).into_response()
         }
         Ok(Err(e)) => err(StatusCode::BAD_REQUEST, e.to_string()),
@@ -725,6 +753,12 @@ async fn answer_suggestion(
                 let _ = tokio::task::spawn_blocking(move || addon::install_disenchant(&dir)).await;
                 let dir = sug.flavor_dir.clone();
                 let _ = tokio::task::spawn_blocking(move || addon::install_opportunities(&dir)).await;
+                let dir = sug.flavor_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || addon::install_snipe(&dir)).await;
+                let dir = sug.flavor_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || addon::install_mail(&dir)).await;
+                let dir = sug.flavor_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || addon::install_mail_runner(&dir)).await;
             }
             Ok(Err(e)) => return err(StatusCode::BAD_REQUEST, e.to_string()),
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -841,6 +875,20 @@ async fn get_opportunities(State(s): State<AppState>, Extension(role): Extension
         return StatusCode::NOT_FOUND.into_response();
     };
     Json(compute_opportunities(&s, &game, sv_dir).await).into_response()
+}
+
+/// What to mail where: items sitting in bags that match the player's
+/// bank-alt kind rules, grouped by sender — see `mail::plan`. An account
+/// with no bank alt chosen gets an empty list rather than an error.
+async fn get_mail(State(s): State<AppState>, Extension(role): Extension<Role>, UrlPath(game): UrlPath<String>) -> Response {
+    if let Err(r) = need_view(&role) {
+        return r;
+    }
+    let Some(data) = s.games.read().await.get(&game).cloned() else {
+        return Json(Vec::<mail::MailJob>::new()).into_response();
+    };
+    let rules = s.settings.read().await.view(&game).mail;
+    Json(mail::plan(&data, &rules)).into_response()
 }
 
 /// A cached item picture. Paths come only from the cache, never from the request.
@@ -1121,6 +1169,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/icon/{game}/{id}", get(icon))
         .route("/api/profit/{game}", get(get_profit))
         .route("/api/opportunities/{game}", get(get_opportunities))
+        .route("/api/mail/{game}", get(get_mail))
         .route("/api/setup/faction-names", put(put_faction_names))
         .route("/api/pair", post(start_pairing))
         .route("/api/devices", get(list_devices))

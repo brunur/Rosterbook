@@ -161,6 +161,15 @@ pub struct Item {
     /// Equipment slot name, for gear only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot_name: Option<String>,
+    /// Enum.ItemBind: 1 = binds on pickup (already soulbound), 2 = binds on
+    /// equip (still sellable on the AH until worn). `None` for bag/bank items
+    /// whose data the client hasn't cached locally yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bind_type: Option<i64>,
+    /// What a vendor pays, in copper. `None` until the client has cached this
+    /// item's data locally.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_price: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -384,6 +393,8 @@ fn item(v: &Value) -> Item {
         equip_loc: text(v, "equipLoc"),
         icon: int(v, "icon").and_then(|i| u32::try_from(i).ok()).filter(|&i| i > 0),
         slot_name: None,
+        bind_type: int(v, "bindType"),
+        vendor_price: int(v, "vendorPrice").filter(|p| *p > 0),
     }
 }
 

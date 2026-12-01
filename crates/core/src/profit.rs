@@ -375,6 +375,8 @@ mod tests {
             equip_loc: None,
             icon: None,
             slot_name: None,
+            bind_type: None,
+            vendor_price: None,
         };
         let mut c = character("Faashri", vec![recipe]);
         c.bags = vec![crate::model::Bag { bag_id: 0, name: "Backpack".into(), size: 16, free: 14, items: vec![owned_item(10)] }];

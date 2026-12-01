@@ -9,6 +9,7 @@ RosterbookDB = {
 					["id"] = 0,
 					["items"] = {
 						[1] = {
+							["bindType"] = 1,
 							["classId"] = 15,
 							["count"] = 1,
 							["icon"] = 139948,
@@ -17,8 +18,10 @@ RosterbookDB = {
 							["quality"] = 1,
 							["slot"] = 1,
 							["subclassId"] = 0,
+							["vendorPrice"] = 12,
 						},
 						[2] = {
+							["bindType"] = 1,
 							["classId"] = 7,
 							["count"] = 15,
 							["icon"] = 135589,
@@ -27,6 +30,7 @@ RosterbookDB = {
 							["quality"] = 1,
 							["slot"] = 2,
 							["subclassId"] = 5,
+							["vendorPrice"] = 12,
 						},
 					},
 					["size"] = 20,
@@ -37,6 +41,7 @@ RosterbookDB = {
 					["itemId"] = 805,
 					["items"] = {
 						[1] = {
+							["bindType"] = 1,
 							["classId"] = 7,
 							["count"] = 1,
 							["icon"] = 133774,
@@ -45,6 +50,7 @@ RosterbookDB = {
 							["quality"] = 2,
 							["slot"] = 3,
 							["subclassId"] = 4,
+							["vendorPrice"] = 12,
 						},
 					},
 					["name"] = "Small Red Pouch",
@@ -68,6 +74,7 @@ RosterbookDB = {
 					["itemId"] = 242709,
 					["items"] = {
 						[1] = {
+							["bindType"] = 1,
 							["classId"] = 7,
 							["count"] = 7,
 							["icon"] = 133765,
@@ -76,6 +83,7 @@ RosterbookDB = {
 							["quality"] = 1,
 							["slot"] = 1,
 							["subclassId"] = 9,
+							["vendorPrice"] = 12,
 						},
 					},
 					["name"] = "Bank tab 1",
@@ -192,6 +200,7 @@ RosterbookDB = {
 							["name"] = "Light Leather",
 						},
 					},
+					["vendorPrice"] = 12,
 				},
 			},
 			["recipesScanned"] = 1792593450,
