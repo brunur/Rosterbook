@@ -1,16 +1,64 @@
 # Changelog
 
+All notable changes to the RosterBook add-ons. Dates are release-tag dates; versions refer to `Rosterbook`/`Rosterbook_UI` unless noted.
+
+## 0.6.2
+
+**Fixed**
+- Mail Runner now works standalone in-game: shows every bag item by default (BOE/Trade/Reagent checkboxes narrow it down instead of gating display entirely)
+- Bank Alt button fills recipient/subject even when there's nothing to attach
+- Mail Runner prefers its own live bag scan over a stale desktop-synced job
+- Packaging fix: Mail, Mail Runner, Disenchant, Opportunities and Snipe are now actually included in the release (previously only Rosterbook/Rosterbook_UI shipped)
+
+**Changed**
+- Mail Runner's opacity/text-size now live-syncs from the main panel's own Settings instead of keeping a second copy
+
+## 0.6.1
+
+**Added**
+- Bank-alt mail routing: `RosterbookMail` syncs the desktop app's routing plan (Trade Goods, Reagents, Bind on Equip Gear); `RosterbookMailRunner` auto-fills recipient/subject in the real Send Mail window, attaches items per-row or in a full batch, lets you pick a different alt, and filters by kind
+- AH sniping (`RosterbookSnipe`): buys underpriced AH listings live, no desktop app needed
+- Vendor sell price added as a disposal option for soulbound items in Opportunities
+
+**Fixed**
+- Name capture on realms with surnames (Forever): reads the surname from `UnitName("player")`'s second return instead of the nonexistent `C_PlayerInfo.GetSecondaryName`
+
 ## 0.6.0
 
-- New Opportunities tab (renamed "Deals" in the tab bar): with the free
-  desktop app installed, ranks what to disenchant or sell at the AH, synced
-  automatically whenever your gear, prices or disenchant data change.
-- Roster list redesigned into clean columns, left to right: class icon,
-  name, level, professions (up to 4 icons, primary and secondary), RXP%,
-  gold and mail.
-- Rested XP now estimates every character's current rest from time since
-  their last logout, instead of only showing whoever's currently logged in.
-- Window is resizable (drag the bottom-right corner), and the character
-  list/detail split can be dragged too — both remembered next time.
-- Fixed: rested XP could get reset to 0 on logout instead of keeping the
-  value tracked during play.
+**Added**
+- Opportunities ("Deals") tab synced from the desktop app
+- Roster list redesigned into class icon / name / level / professions / RXP / gold / mail columns
+- Resizable window and draggable list/detail split
+
+**Changed**
+- Rested XP now estimates every alt's current rest, not just whoever's logged in
+
+**Fixed**
+- Rested XP could reset to 0 on logout
+
+## 0.5.0
+
+**Added**
+- Professions tab with known recipes
+
+**Fixed**
+- Broken retail profession list
+
+## 0.4.2
+
+**Added**
+- Per-character currency tracking (expands nested currency headers, not just one level deep)
+
+**Fixed**
+- `PLAYER_LOGOUT` clobbering saved gold with a bad `GetMoney()` read
+- Disabled login-queue icon re-showing itself
+
+## 0.4.1
+
+**Fixed**
+- In-game Title casing corrected to "RosterBook"
+
+## 0.4.0
+
+**Changed**
+- Renamed the product from Alt Ledger to RosterBook (addon folders/files, Lua globals, SavedVariables keys, slash command `/rb`, desktop app id/title, web UI text, CI/release workflows, repo itself) after finding an unrelated CurseForge addon already using "Alt Ledger"
