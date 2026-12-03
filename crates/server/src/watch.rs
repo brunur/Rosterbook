@@ -78,8 +78,11 @@ impl Watcher {
                                 Kind::GameData => state.reload_game(&id).await,
                                 Kind::Prices => state.capture_prices(&id).await,
                             }
-                            // Either kind of change can change the ranking.
+                            // Either kind of change can change the ranking,
+                            // and a GameData change (any character's bags)
+                            // can change who owes mail to the bank alt.
                             state.sync_opportunities_addon(&id).await;
+                            state.sync_mail_addon(&id).await;
                         }
                     }
                 }

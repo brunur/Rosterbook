@@ -2,7 +2,7 @@
 ## Title: RosterBook |cff999999- In-game panel|r
 ## Notes: An in-game window for the characters RosterBook records: gold, levels, gear, bags, bank, professions, recipes, reputations, currencies, a cross-character item search, and (with the free desktop app) an Opportunities tab ranking what to sell. Loads only when you open it (/rb).
 ## Author: Bob
-## Version: 0.6.1
+## Version: 0.6.2
 ## Dependencies: Rosterbook
 ## LoadOnDemand: 1
 ## SavedVariables: RosterbookUIDB

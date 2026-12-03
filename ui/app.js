@@ -1194,6 +1194,7 @@ function openOpportunities() {
 }
 
 const OPP_CONFIDENCE_LABEL = { exact: 'seen it', bucket: 'predicted', quality: 'rough guess' };
+const OPP_ACTION_LABEL = { ah: 'Sell AH', vendor: 'Sell Vendor', disenchant: 'Disenchant' };
 let oppSearchTimer;
 
 /** Confidence/trend hint fragments for a row, shared by the Opportunities sheet and the bag-slot badge tooltip. */
@@ -1209,7 +1210,7 @@ function oppHints(r) {
 
 /** A row's sell/disenchant summary line, e.g. for a bag-slot tooltip. */
 function oppSummary(r) {
-  const label = r.bestAction === 'ah' ? 'Sell AH' : 'Disenchant';
+  const label = OPP_ACTION_LABEL[r.bestAction] ?? 'Disenchant';
   const hints = oppHints(r);
   return `${label} for ${coinsText(r.bestValue)}${hints.length ? ` (${hints.join(', ')})` : ''}`;
 }
@@ -1252,7 +1253,8 @@ async function renderOpportunities() {
         <span class="who"><b>${esc(r.itemName)}</b><span class="hint">${hints.map(esc).join(' · ')}</span></span>
         <span class="amt">${r.ahPrice == null ? '—' : coins(r.ahPrice)}</span>
         <span class="amt">${r.disenchant == null ? '—' : coins(r.disenchant.value)}</span>
-        <span class="amt profit ok">${r.bestAction === 'ah' ? 'Sell AH' : 'Disenchant'} · ${coins(r.bestValue)}</span>
+        <span class="amt">${r.vendorPrice == null ? '—' : coins(r.vendorPrice)}</span>
+        <span class="amt profit ok">${OPP_ACTION_LABEL[r.bestAction] ?? 'Disenchant'} · ${coins(r.bestValue)}</span>
       </li>`;
     }).join('');
 
@@ -1267,11 +1269,12 @@ async function renderOpportunities() {
           <label>Best action <select id="opp-action">
             <option value="all"${state.action === 'all' ? ' selected' : ''}>All</option>
             <option value="ah"${state.action === 'ah' ? ' selected' : ''}>Sell AH</option>
+            <option value="vendor"${state.action === 'vendor' ? ' selected' : ''}>Sell Vendor</option>
             <option value="disenchant"${state.action === 'disenchant' ? ' selected' : ''}>Disenchant</option>
           </select></label>
           <label>Search <input type="search" id="opp-search" placeholder="Item name…" value="${esc(state.search)}"></label>
         </div>
-        <div class="profit-head"><span></span><span>Item</span><span>AH price</span><span>Disenchant value</span><span>Best</span></div>
+        <div class="profit-head"><span></span><span>Item</span><span>AH price</span><span>Disenchant value</span><span>Vendor price</span><span>Best</span></div>
         <ul class="profit-list">${list.length ? list : '<p class="note">Nothing matches these filters.</p>'}</ul>
       </div>`;
 

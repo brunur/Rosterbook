@@ -18,6 +18,16 @@ if not API then return end
 local Panel = {}
 API.Panel = Panel
 
+-- Other add-ons (RosterbookMailRunner) share this panel's opacity/fontSize
+-- settings rather than keeping their own copy; this is how they hear about
+-- a change made here while their own window is already open, instead of
+-- only picking it up the next time they happen to refresh.
+local appearanceListeners = {}
+function Panel.OnAppearanceChanged(fn) appearanceListeners[#appearanceListeners + 1] = fn end
+local function notifyAppearanceChanged()
+  for _, fn in ipairs(appearanceListeners) do pcall(fn) end
+end
+
 -- Shared media (fonts/borders) other add-ons register, e.g. ElvUI, Ellesmere
 -- UI or a standalone LibSharedMedia-3.0 media pack. Optional: nil if nothing
 -- in the load order provides it, and every call below falls back cleanly.
@@ -41,10 +51,13 @@ local BASE_FONT_SIZE = math.floor(select(2, GameFontHighlightSmall:GetFont()) + 
 -- in cfg.size and restored next time.
 local WIDTH, HEIGHT = 800, 480
 local MIN_WIDTH, MIN_HEIGHT = 620, 360
--- The character-list column's own width works the same way: DEFAULT_LIST_W
--- to start, draggable via the split grip between MIN_LIST_W and whatever
--- leaves the right-hand pane at least MIN_DETAIL_W, saved in cfg.listW.
-local DEFAULT_LIST_W = 400
+-- The character-list column isn't user-draggable — it's a fixed fraction of
+-- the frame's own width, between MIN_LIST_W and whatever leaves the
+-- right-hand pane at least MIN_DETAIL_W (recalculated, see
+-- recalcDetailMinWidth, since the tab labels it has to fit can change
+-- width). Resizing the whole window (the bottom-right grip) is what grows
+-- or shrinks both sides, proportionally, same as text size does.
+local LIST_RATIO = 0.42
 local MIN_LIST_W, MIN_DETAIL_W = 200, 260
 
 local DEFAULTS = {
@@ -68,7 +81,6 @@ local function loadSettings()
   cfg.sort = cfg.sort or "level"
   cfg.tab = cfg.tab or "overview"
   cfg.size = cfg.size or { WIDTH, HEIGHT }
-  cfg.listW = cfg.listW or DEFAULT_LIST_W
   -- "settings" is a popover, not a tab; "find" was folded into a standalone
   -- search bar in a later version. "professions" used to be folded into
   -- Overview too, but it's back as its own tab (with recipes).
@@ -1260,7 +1272,16 @@ local oppInstallMsg
 -- build() is already a very large closure, and Lua 5.1 caps a function at
 -- 60 upvalues; each extra top-level local referenced inside it counts.
 local listCol = {}
-local listW = DEFAULT_LIST_W
+local listW = 0
+-- Floor for the right-hand pane's width, raised past MIN_DETAIL_W to
+-- whatever the tab row currently measures (its labels change width, e.g.
+-- the Bags tab's "x/y" suffix, so this is recalculated on every refresh).
+local detailMinWidth = MIN_DETAIL_W
+-- Forward-declared: Panel.Refresh and reflow (both defined above where
+-- these are built) call them, so they have to exist as locals already, not
+-- just get one assigned further down — otherwise those calls resolve to a
+-- nil global.
+local recalcDetailMinWidth, updateListWidth
 local selected
 local lastTab = "overview"
 
@@ -1344,6 +1365,7 @@ function Panel.Refresh(keepScroll)
       if EUI_Skin and EUI_Skin.SetTabSelection then EUI_Skin.SetTabSelection(b, b.key == cfg.tab) end
     end
   end
+  recalcDetailMinWidth()
   if cfg.tab == "settings" then
     overviewGrid.frame:Hide()
     detail.scroll:Hide()
@@ -1596,6 +1618,7 @@ local function applySettings()
     if UISpecialFrames[i] == "RosterbookPanel" then table.remove(UISpecialFrames, i) end
   end
   if o.escape then tinsert(UISpecialFrames, "RosterbookPanel") end
+  notifyAppearanceChanged()
 end
 
 local function showTooltip(owner, title, text)
@@ -1845,15 +1868,13 @@ local function savePosition()
   cfg.point = { point, relPoint, x, y }
 end
 
--- Re-fits the right-pane content (which has an explicit pixel width, unlike
--- the left character list) to the frame's current size. Called after the
--- frame itself resizes, live while dragging the resize grip.
+-- Re-fits both panes (listW is a fixed fraction of the frame's own width,
+-- not user-draggable) to the frame's current size. Called after the frame
+-- itself resizes, live while dragging the resize grip.
 local reflowPending = false
 local function reflow()
   if not frame then return end
-  local w = math.max(1, frame:GetWidth() - listW - 60)
-  detail.SetWidth(w)
-  detailGrid.SetWidth(w)
+  updateListWidth()
   Panel.Refresh(true)
 end
 
@@ -1878,9 +1899,6 @@ local function positionColumns()
   listCol.divider:ClearAllPoints()
   listCol.divider:SetPoint("TOPLEFT", listW + 14, -40)
   listCol.divider:SetPoint("BOTTOMLEFT", listW + 14, 12)
-  listCol.splitGrip:ClearAllPoints()
-  listCol.splitGrip:SetPoint("TOP", frame, "TOPLEFT", listW + 14, -40)
-  listCol.splitGrip:SetPoint("BOTTOM", frame, "BOTTOMLEFT", listW + 14, 12)
   tabButtons[1]:ClearAllPoints()
   tabButtons[1]:SetPoint("TOPLEFT", listW + 26, TABS_TOP)
   detailTitle:ClearAllPoints()
@@ -1890,11 +1908,56 @@ local function positionColumns()
   oppInstallMsg:ClearAllPoints()
   oppInstallMsg:SetPoint("TOPLEFT", frame, "TOPLEFT", listW + 28, CONTENT_TOP)
   oppInstallMsg:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -32, CONTENT_TOP)
+  if settingsView then
+    settingsView:ClearAllPoints()
+    settingsView:SetPoint("TOPLEFT", frame, "TOPLEFT", listW + 30, -110)
+    settingsView:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, 14)
+  end
+end
+
+local function clampListW(w)
+  if not frame then return w end
+  local maxW = math.max(MIN_LIST_W, frame:GetWidth() - 60 - detailMinWidth)
+  return math.max(MIN_LIST_W, math.min(maxW, w))
+end
+
+local function setFrameMinWidth(w)
+  if not frame then return end
+  if frame.SetResizeBounds then frame:SetResizeBounds(w, MIN_HEIGHT)
+  elseif frame.SetMinResize then frame:SetMinResize(w, MIN_HEIGHT) end
+end
+
+-- listW is always LIST_RATIO of the frame's current width, clamped so the
+-- right-hand pane keeps at least detailMinWidth. Called whenever the frame
+-- resizes and whenever detailMinWidth itself changes.
+function updateListWidth()
+  if not frame then return end
+  local w = clampListW(math.floor(frame:GetWidth() * LIST_RATIO))
+  if w == listW then return end
+  listW = w
+  local detailW = math.max(1, frame:GetWidth() - listW - 60)
+  detail.SetWidth(detailW)
+  detailGrid.SetWidth(detailW)
+  positionColumns()
+end
+
+-- Tab labels change width (the Bags tab grows an "x/y" suffix once bag data
+-- loads), so the tab row's real width — and with it detailMinWidth — can
+-- only be known after Panel.Refresh sets each tab's text. Raising the
+-- frame's own minimum resize width to match means WoW's resize grip simply
+-- won't let the window get too small for its own tabs, on top of
+-- re-deriving listW immediately if the floor grew.
+function recalcDetailMinWidth()
+  if not frame then return end
+  local total = 0
+  for _, b in ipairs(tabButtons) do total = total + b:GetWidth() + 2 end
+  detailMinWidth = math.max(MIN_DETAIL_W, total + 46)
+  setFrameMinWidth(MIN_LIST_W + 60 + detailMinWidth)
+  updateListWidth()
 end
 
 local function build()
   EUI_Skin = nil
-  listW = cfg.listW or DEFAULT_LIST_W
   if cfg.settings.useEUISkin and EllesmereUI and EllesmereUI.RegisterSkin then
     -- Fires synchronously here: we're a load-on-demand add-on built well
     -- after PLAYER_LOGIN, which is the "register later" case the API docs
@@ -1904,6 +1967,10 @@ local function build()
 
   frame = tryCreate("Frame", "RosterbookPanel", UIParent, "BackdropTemplate")
   frame:SetSize(cfg.size[1] or WIDTH, cfg.size[2] or HEIGHT)
+  -- Bootstrap value: detailMinWidth is still just MIN_DETAIL_W here (the
+  -- tab row isn't built yet), so this gets refined by recalcDetailMinWidth
+  -- once it is, and again every refresh after that.
+  listW = clampListW(math.floor(frame:GetWidth() * LIST_RATIO))
   frame:SetToplevel(true)
   frame:SetMovable(true)
   frame:SetResizable(true)
@@ -2002,7 +2069,7 @@ local function build()
   -- shows, anchored at the same fixed x offsets as the row columns
   -- themselves. Positioned (along with the divider and everything on the
   -- right-hand side) by positionColumns(), below, since they all shift
-  -- together when the split grip drags listW.
+  -- together whenever listW is re-derived.
   listCol.levelHeader = frame:CreateFontString(nil, "OVERLAY")
   listCol.levelHeader:SetFontObject(Fonts.row)
   listCol.levelHeader:SetJustifyH("RIGHT")
@@ -2034,42 +2101,12 @@ local function build()
   listCol.mailHeader:SetDesaturated(true)
   listCol.mailHeader:SetAlpha(0.6)
 
+  -- Purely a visual divider — listW isn't user-draggable, so there's
+  -- nothing to grab here (see LIST_RATIO/updateListWidth): resize the
+  -- whole window instead, which grows or shrinks both panes together.
   listCol.divider = frame:CreateTexture(nil, "ARTWORK")
   listCol.divider:SetColorTexture(THEME.border[1], THEME.border[2], THEME.border[3], 1)
   listCol.divider:SetWidth(1)
-
-  -- A wider invisible grab strip centred on the divider — easier to grab
-  -- than the 1px line itself — that drags listW between MIN_LIST_W and
-  -- whatever leaves the right-hand pane at least MIN_DETAIL_W wide. WoW's
-  -- SetCursor only takes a handful of fixed built-in cursor names (attack,
-  -- cast, vendor, …) — there's no "resize" one, and passing it a texture
-  -- path like a web cursor just shows a blank/black square — so the hint
-  -- that it's draggable is a plain "<>" glyph on the grip itself instead,
-  -- brightened via the highlight texture on hover.
-  listCol.splitGrip = CreateFrame("Button", nil, frame)
-  listCol.splitGrip:SetWidth(10)
-  listCol.splitGrip:EnableMouse(true)
-  listCol.splitGrip:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
-  local gripGlyph = listCol.splitGrip:CreateFontString(nil, "OVERLAY")
-  gripGlyph:SetFontObject(Fonts.row)
-  gripGlyph:SetPoint("CENTER")
-  gripGlyph:SetTextColor(0.6, 0.64, 0.72)
-  gripGlyph:SetText("<>")
-  listCol.splitGrip:SetScript("OnMouseDown", function(self)
-    if cfg.settings.locked then return end
-    self:SetScript("OnUpdate", function()
-      local scale = frame:GetEffectiveScale()
-      local x = GetCursorPosition() / scale - frame:GetLeft()
-      local maxW = math.max(MIN_LIST_W, frame:GetWidth() - 60 - MIN_DETAIL_W)
-      listW = math.max(MIN_LIST_W, math.min(maxW, math.floor(x - 14)))
-      positionColumns()
-      reflow()
-    end)
-  end)
-  listCol.splitGrip:SetScript("OnMouseUp", function(self)
-    self:SetScript("OnUpdate", nil)
-    cfg.listW = listW
-  end)
 
   -- Right: tabs, header, content
   tabButtons = {}
@@ -2102,6 +2139,10 @@ local function build()
     if EUI_Skin then EUI_Skin.Tab(b) end
     tabButtons[#tabButtons + 1] = b
   end
+
+  -- detailMinWidth (and, if needed, listW) gets its real value from
+  -- recalcDetailMinWidth(), called by Panel.Refresh on the frame's OnShow
+  -- below — detail/detailGrid don't exist yet at this point in build().
 
   -- Name + gold, then subtitle + last-seen, then the level/XP bar — same
   -- order as the desktop app, all above the tab row.

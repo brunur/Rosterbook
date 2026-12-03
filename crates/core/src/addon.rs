@@ -45,8 +45,10 @@ pub const MAIL_FILES: &[(&str, &str)] = &[
 ];
 
 /// Auto-fills the bank alt/subject and auto-attaches items in the real Send
-/// Mail window, from what `RosterbookMail` computed — installed alongside it,
-/// since it's useless without that SavedVariables data to read.
+/// Mail window. Works standalone off the core add-on's own account-wide
+/// data; installed alongside `RosterbookMail` too so it can use the desktop
+/// app's own routing plan (covers every character at once) when that's
+/// running, instead of working it out locally.
 pub const MAIL_RUNNER_FOLDER: &str = "RosterbookMailRunner";
 
 pub const MAIL_RUNNER_FILES: &[(&str, &str)] = &[

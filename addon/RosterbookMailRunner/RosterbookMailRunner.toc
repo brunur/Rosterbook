@@ -1,9 +1,11 @@
 ## Interface: 120105, 16001
 ## Title: RosterBook Mail Runner
-## Notes: Auto-fills the bank alt and subject line in the real Send Mail window and auto-attaches items from the RosterBook Mail queue, one batch at a time. You still click Blizzard's own Send button — this never sends anything itself.
+## Notes: Auto-fills the bank alt and subject line in the real Send Mail window and auto-attaches items (Trade Goods, Reagents, Bind on Equip Gear) from your bags, one batch at a time. Works standalone off Rosterbook's own account-wide data; syncs with the desktop app's own routing plan too when it's running. You still click Blizzard's own Send button — this never sends anything itself.
 ## Author: Bob
-## Version: 0.1.0
-## RequiredDeps: RosterbookMail
+## Version: 0.1.1
+## RequiredDeps: Rosterbook
+## OptionalDeps: RosterbookMail
+## SavedVariables: RosterbookMailRunnerDB
 ## Category: Inventory
 
 RosterbookMailRunner.lua

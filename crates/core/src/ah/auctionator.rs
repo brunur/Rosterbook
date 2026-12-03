@@ -4,8 +4,13 @@
 //! (`{ l = {...}, h = {...}, a = {...}, m = <last min buyout> }`, see
 //! Auctionator's `Source/Database/Mixin.lua`), so reading it needs a CBOR
 //! decode on top of the Lua literal parse. Item keys are plain stringified
-//! item IDs for ordinary items (`Source/API/v1/GetAuctionPrice.lua`); keys
-//! for pets, keystones etc. aren't, and are skipped.
+//! item IDs for ordinary items (`Source/API/v1/GetAuctionPrice.lua`), except
+//! on Forever, which (per the installed add-on's own
+//! `Source/Utilities/DBKeyFromLink.lua`, `IsForever` branch) keys gear that
+//! has a name-suffix variant as `"gr:<itemID>:<suffixIndex>"` instead,
+//! storing the plain-ID key alongside it as a fallback — both point at the
+//! same item, just the gear one also pins down which suffix was priced.
+//! Keys for pets, keystones etc. are neither shape, and are skipped.
 
 use super::lua_raw::{parse_saved_variables, Key, RawValue};
 use super::price::{PriceRecord, PriceTable};
@@ -68,11 +73,35 @@ pub fn parse_all(src: &[u8]) -> HashMap<String, PriceTable> {
 /// unpacked case already has as native Lua strings.
 fn prices_from_realm_value(value: Option<&RawValue>) -> PriceTable {
     match value {
+        // A packed realm sometimes comes through as a Lua array of several
+        // whole, independent CBOR maps (`{ "chunk1", "chunk2", ... }`,
+        // `Key::Int` in array order) rather than one — a big realm's item
+        // map split into fixed-size pieces (~10,000 items each) so no
+        // single Lua string literal gets too large to write. Each chunk
+        // decodes to its own complete map; merge them instead of
+        // concatenating the raw bytes, which would produce several CBOR
+        // documents back to back, not one valid one. Seen even for the
+        // currently-active realm on some clients.
+        Some(RawValue::Table(t)) if t.iter().any(|(k, v)| matches!((k, v), (Key::Int(_), RawValue::Bytes(_)))) => {
+            // Chunked, alongside a `["serialized"] = true` flag marking it
+            // so (not itself a chunk, and not every other stray key here
+            // necessarily is either) — pick out just the int-keyed byte
+            // chunks and ignore anything else in this table.
+            let mut out = PriceTable::new();
+            for (key, value) in t {
+                if matches!(key, Key::Int(_)) {
+                    if let RawValue::Bytes(chunk) = value {
+                        out.extend(prices_from_packed_realm(chunk));
+                    }
+                }
+            }
+            out
+        }
         Some(RawValue::Table(t)) => {
             let mut out = PriceTable::new();
             for (key, value) in t {
-                let Key::Str(item_id) = key else { continue };
-                let Ok(item_id) = item_id.parse::<i64>() else { continue };
+                let Key::Str(key) = key else { continue };
+                let Some(item_id) = item_id_from_key_str(key) else { continue };
                 let Some(blob) = value.as_bytes() else { continue };
                 let Some(min_buyout) = min_buyout_from_item_blob(blob) else { continue };
                 out.insert(item_id, PriceRecord { min_buyout, source: SOURCE });
@@ -102,10 +131,21 @@ fn prices_from_packed_realm(blob: &[u8]) -> PriceTable {
 
 fn cbor_item_id(key: &ciborium::value::Value) -> Option<i64> {
     match key {
-        ciborium::value::Value::Text(s) => s.parse().ok(),
-        ciborium::value::Value::Bytes(b) => std::str::from_utf8(b).ok()?.parse().ok(),
+        ciborium::value::Value::Text(s) => item_id_from_key_str(s),
+        ciborium::value::Value::Bytes(b) => item_id_from_key_str(std::str::from_utf8(b).ok()?),
         ciborium::value::Value::Integer(i) => i64::try_from(*i).ok(),
         _ => None,
+    }
+}
+
+/// A plain stringified item ID (ordinary items), or the middle segment of
+/// Forever's `"gr:<itemID>:<suffixIndex>"` gear key — see the module doc.
+/// Any other shape (pets, keystones, ...) isn't a plain item and is left
+/// for the caller to skip.
+fn item_id_from_key_str(s: &str) -> Option<i64> {
+    match s.strip_prefix("gr:") {
+        Some(rest) => rest.split(':').next()?.parse().ok(),
+        None => s.parse().ok(),
     }
 }
 
@@ -245,5 +285,48 @@ mod tests {
 
         let prices = parse(src.as_bytes(), "Area 52");
         assert_eq!(prices[&54321].min_buyout, 777);
+    }
+
+    /// Forever keys gear that has a name-suffix variant as
+    /// `"gr:<itemID>:<suffixIndex>"` instead of a bare item ID (confirmed
+    /// against the installed add-on's own `DBKeyFromLink.lua`) — the item ID
+    /// is the middle segment.
+    #[test]
+    fn reads_forevers_gr_prefixed_gear_keys() {
+        let blob = cbor_record(555);
+        let escaped: String = blob.iter().map(|b| format!("\\{b}")).collect();
+        let src = format!(r#"AUCTIONATOR_PRICE_DATABASE = {{ __dbversion = 8, ["Area 52"] = {{ ["gr:15231:15"] = "{escaped}" }} }}"#);
+
+        let prices = parse(src.as_bytes(), "Area 52");
+        assert_eq!(prices[&15231].min_buyout, 555);
+    }
+
+    /// A big realm's item map, split into several independent CBOR maps
+    /// (`Key::Int` array entries) instead of one, so no single Lua string
+    /// literal gets too large — seen even for the account's current realm,
+    /// alongside a `["serialized"] = true` flag that isn't itself a chunk
+    /// and must be skipped rather than breaking the whole realm.
+    #[test]
+    fn reads_a_realm_packed_into_several_chunked_cbor_blobs() {
+        let chunk_a = {
+            let map = ciborium::value::Value::Map(vec![(ciborium::value::Value::Bytes(b"gr:1:1".to_vec()), cbor_record_value_real_shape(10))]);
+            let mut buf = Vec::new();
+            ciborium::ser::into_writer(&map, &mut buf).unwrap();
+            buf
+        };
+        let chunk_b = {
+            let map = ciborium::value::Value::Map(vec![(ciborium::value::Value::Bytes(b"2".to_vec()), cbor_record_value_real_shape(20))]);
+            let mut buf = Vec::new();
+            ciborium::ser::into_writer(&map, &mut buf).unwrap();
+            buf
+        };
+        let (ea, eb): (String, String) = (chunk_a.iter().map(|b| format!("\\{b}")).collect(), chunk_b.iter().map(|b| format!("\\{b}")).collect());
+        let src = format!(
+            r#"AUCTIONATOR_PRICE_DATABASE = {{ __dbversion = 8, ["Area 52"] = {{ [1] = "{ea}", [2] = "{eb}", ["serialized"] = true }} }}"#
+        );
+
+        let prices = parse(src.as_bytes(), "Area 52");
+        assert_eq!(prices[&1].min_buyout, 10);
+        assert_eq!(prices[&2].min_buyout, 20);
     }
 }

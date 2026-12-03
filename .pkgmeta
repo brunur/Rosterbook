@@ -1,10 +1,15 @@
 # BigWigs packager settings for the in-game add-on (see release-addon.yml).
-# The repository also holds the desktop app; only the two add-on folders ship.
+# The repository also holds the desktop app; only the add-on folders ship.
 package-as: Rosterbook
 
 move-folders:
   Rosterbook/addon/Rosterbook: Rosterbook
   Rosterbook/addon/Rosterbook_UI: Rosterbook_UI
+  Rosterbook/addon/RosterbookMail: RosterbookMail
+  Rosterbook/addon/RosterbookMailRunner: RosterbookMailRunner
+  Rosterbook/addon/RosterbookDisenchant: RosterbookDisenchant
+  Rosterbook/addon/RosterbookOpportunities: RosterbookOpportunities
+  Rosterbook/addon/RosterbookSnipe: RosterbookSnipe
 
 ignore:
   - .github
