@@ -95,10 +95,11 @@ local cats = {
   [6948] = { 15, 0 }, [2589] = { 7, 5 }, [774] = { 7, 4 }, [765] = { 7, 9 }, [210930] = { 7, 7 },
   [257344] = { 4, 2, "INVTYPE_CHEST" }, [257343] = { 2, 10, "INVTYPE_2HWEAPON" },
 }
+-- itemID, itemType, itemSubType, itemStackCount, itemEquipLoc, itemIcon, itemClassID, itemSubClassID
 function GetItemInfoInstant(id)
   local c = cats[id]
-  if not c then return id, "", "", "", 0, 15, 0 end
-  return id, "", "", c[3] or "", 0, c[1], c[2]
+  if not c then return id, "", "", 1, "", 0, 15, 0 end
+  return id, "", "", 1, c[3] or "", 0, c[1], c[2]
 end
 
 local skills = {

@@ -8,7 +8,7 @@
 ## SavedVariables: RosterbookUIDB
 ## IconTexture: Interface\Icons\inv_misc_note_05
 ## Category: Inventory
-## OptionalDeps: LibSharedMedia-3.0, EllesmereUI, RosterbookOpportunities
+## OptionalDeps: LibSharedMedia-3.0, EllesmereUI, RosterbookOpportunities, RosterbookMailRunner
 
 Libs\LibStub\LibStub.lua
 Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua

@@ -49,7 +49,12 @@ local BASE_FONT_SIZE = math.floor(select(2, GameFontHighlightSmall:GetFont()) + 
 -- Default and minimum window size. Dragging the resize grip can grow it
 -- past WIDTH/HEIGHT, down to MIN_WIDTH/MIN_HEIGHT; the chosen size is saved
 -- in cfg.size and restored next time.
-local WIDTH, HEIGHT = 800, 480
+-- HEIGHT grew from 480 once the Settings tab's Appearance column picked up
+-- a Mail section (bank alt + usual categories) below the existing controls
+-- — the view isn't scrollable, so the default has to be tall enough to show
+-- all of it without resizing. Grows again as RosterbookMailRunner.KIND_FILTERS
+-- grows (it drives the checkbox grid's row count here too).
+local WIDTH, HEIGHT = 800, 740
 local MIN_WIDTH, MIN_HEIGHT = 620, 360
 -- The character-list column isn't user-draggable — it's a fixed fraction of
 -- the frame's own width, between MIN_LIST_W and whatever leaves the
@@ -455,9 +460,17 @@ local function rowList(parent, rowWidth)
 
   local rows = {}
 
-  local function rowOnEnter(row)
-    local spec = row.spec
-    if not spec then return end
+  -- Scrolling a long list past a stationary cursor fires OnEnter once per
+  -- row that slides under it — on a fast scroll (e.g. the Deals tab with a
+  -- hundred-plus rows) that's many GameTooltip:SetItemByID calls per second,
+  -- each one a real hit for an item the client hasn't cached yet. Debounced
+  -- so only a genuine pause-to-read triggers a tooltip build, not every row
+  -- that happened to pass under the mouse.
+  local tooltipTimer
+  local function cancelTooltipTimer()
+    if tooltipTimer then tooltipTimer:Cancel(); tooltipTimer = nil end
+  end
+  local function showTooltipFor(row, spec)
     if spec.itemId then
       GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
       if GameTooltip.SetItemByID then GameTooltip:SetItemByID(spec.itemId)
@@ -470,6 +483,19 @@ local function rowList(parent, rowWidth)
       end
       GameTooltip:Show()
     end
+  end
+  local function rowOnEnter(row)
+    cancelTooltipTimer()
+    local spec = row.spec
+    if not spec or not (spec.itemId or spec.tooltip) then return end
+    tooltipTimer = C_Timer.NewTimer(0.1, function()
+      tooltipTimer = nil
+      if row:IsMouseOver() then showTooltipFor(row, spec) end
+    end)
+  end
+  local function rowOnLeave()
+    cancelTooltipTimer()
+    GameTooltip:Hide()
   end
 
   local function rowOnClick(row)
@@ -564,7 +590,7 @@ local function rowList(parent, rowWidth)
     row.hl:SetColorTexture(1, 1, 1, 0.06)
 
     row:SetScript("OnEnter", rowOnEnter)
-    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    row:SetScript("OnLeave", rowOnLeave)
     row:SetScript("OnClick", rowOnClick)
     return row
   end
@@ -1167,9 +1193,20 @@ end
 -- installed; its SavedVariables table is empty until the desktop app has
 -- synced at least once — `Panel.Refresh` shows the "install it" message
 -- for that case instead of calling this.
+-- Matches `opportunities::SYNC_ROW_LIMIT` in the desktop app — defensive,
+-- not load-bearing (the synced SavedVariable is already bounded there), but
+-- a hard cap here means this tab's render/scroll cost never depends on
+-- trusting that the sync stayed within its own limit.
+local OPPORTUNITIES_ROW_LIMIT = 150
+
 Tabs.opportunities = function()
   local rows = {}
-  for _, r in ipairs(RosterbookOpportunities.GetRows()) do
+  local allRows = RosterbookOpportunities.GetRows()
+  for i, r in ipairs(allRows) do
+    if i > OPPORTUNITIES_ROW_LIMIT then
+      rows[#rows + 1] = line((#allRows - OPPORTUNITIES_ROW_LIMIT) .. " more — re-sync from the desktop app to refresh this list.", "")
+      break
+    end
     local actionLabel = r.bestAction == "disenchant" and "Disenchant" or (r.bestAction == "vendor" and "Sell Vendor" or "Sell AH")
     local tooltip = { r.itemName, r.character }
     if r.priceTrendPct then
@@ -1808,6 +1845,63 @@ local function buildSettingsView()
   statusbarLabel:SetPoint("BOTTOMLEFT", statusbarBtn, "TOPLEFT", 2, 3)
   statusbarLabel:SetText("Status bar")
   add({ Sync = function() statusbarBtn.fs:SetText(o().statusbarStyle) end })
+
+  -- Bank-alt mail defaults — only shown when RosterbookMailRunner is
+  -- installed and enabled; it owns RosterbookMailRunnerDB (account-wide, so
+  -- these choices apply to every character), this is just a second, more
+  -- discoverable editor for the same saved variable the mail panel beside
+  -- the mailbox already reads and writes. Kept in sync with mail::Kind via
+  -- RosterbookMailRunner.KIND_FILTERS rather than a second hardcoded list.
+  if RosterbookMailRunner then
+    local mailSettings = RosterbookMailRunner.Settings
+    heading("Mail", 0, -352)
+    local bankAlt = dropdown(v, 210, 10, function()
+      local names = { "None" }
+      for _, c in ipairs(RosterbookMailRunner.OtherCharacters()) do names[#names + 1] = c.name end
+      return names
+    end, function(name)
+      if name == "None" then
+        mailSettings().bankAltKey = nil
+      else
+        for _, c in ipairs(RosterbookMailRunner.OtherCharacters()) do
+          if c.name == name then mailSettings().bankAltKey = c.guid; break end
+        end
+      end
+      v.Sync()
+    end)
+    bankAlt:SetPoint("TOPLEFT", 0, -376)
+    bankAlt:SetScript("OnEnter", function(self)
+      showTooltip(self, "Bank alt", "The character other alts' usual mail categories (below) get sent to, when \"Send Usual\" is clicked in the mail panel beside the mailbox.")
+    end)
+    bankAlt:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    local bankAltLabel = v:CreateFontString(nil, "OVERLAY")
+    bankAltLabel:SetFontObject(GameFontHighlightSmall)
+    bankAltLabel:SetPoint("BOTTOMLEFT", bankAlt, "TOPLEFT", 2, 3)
+    bankAltLabel:SetText("Bank alt")
+    add({ Sync = function()
+      local guid = mailSettings().bankAltKey
+      local db = API.GetDB()
+      local c = guid and db and db.characters and db.characters[guid]
+      bankAlt.fs:SetText(c and c.name or "None")
+    end })
+
+    local catLabel = v:CreateFontString(nil, "OVERLAY")
+    catLabel:SetFontObject(GameFontHighlightSmall)
+    catLabel:SetPoint("TOPLEFT", 0, -412)
+    catLabel:SetText("Usual categories")
+
+    -- Same 2-column grid the mail panel itself uses, and the same
+    -- abbreviated labels — one source (RosterbookMailRunner.KIND_FILTERS)
+    -- for both, so they can't drift apart.
+    local MAIL_COLS, MAIL_COL_WIDTH, MAIL_ROW_H = 2, 115, 22
+    for i, kind in ipairs(RosterbookMailRunner.KIND_FILTERS) do
+      local col = (i - 1) % MAIL_COLS
+      local row = math.floor((i - 1) / MAIL_COLS)
+      add(checkbox(v, kind.label, "Mailed to the bank alt by \"Send Usual\" in the mail panel, without ticking it there every time.",
+        function() return mailSettings().kinds[kind.key] end, function(val) mailSettings().kinds[kind.key] = val or nil end))
+        :SetPoint("TOPLEFT", col * MAIL_COL_WIDTH, -436 - row * MAIL_ROW_H)
+    end
+  end
 
   -- Right column: behaviour
   local x = 250

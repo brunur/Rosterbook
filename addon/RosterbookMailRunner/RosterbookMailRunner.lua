@@ -10,7 +10,7 @@
   it's not a protected action, so it needs no hardware-event click of its
   own, only the final Send does.
 
-  A mail can only hold 12 attachments at once, so "Send All" fills one
+  A mail can only hold 12 attachments at once, so "Send Usual" fills one
   batch and leaves the rest queued. RosterbookMailDB itself only refreshes
   on the desktop app's own schedule, so what's already been queued this
   session is tracked locally (`sentCounts`) — otherwise a second batch
@@ -117,19 +117,39 @@ end
 -- numbers, same three kinds. Keep the two in step by hand; there's no way
 -- to share them between a Lua add-on and the Rust core.
 local CLASS_TRADE_GOODS, CLASS_REAGENT, CLASS_WEAPON, CLASS_ARMOR = 7, 5, 2, 4
+local CLASS_CONSUMABLE, CLASS_CONTAINER, CLASS_GEM, CLASS_RECIPE, CLASS_MISCELLANEOUS = 0, 1, 3, 9, 15
 local BIND_ON_EQUIP = 2
 
+-- Enum.ItemSubclass under Trade Goods (classId 7) — mirrors the
+-- SUBCLASS_* consts in mail.rs. Stable since Classic (same grouping
+-- Auctionator/TSM use), unlike item level's client-specific tables.
+local SUBCLASS_CLOTH, SUBCLASS_LEATHER, SUBCLASS_METAL_AND_STONE, SUBCLASS_HERB, SUBCLASS_ELEMENTAL = 5, 6, 7, 9, 10
+local TRADE_GOODS_SPLIT_SUBCLASSES = { [SUBCLASS_CLOTH] = true, [SUBCLASS_LEATHER] = true, [SUBCLASS_METAL_AND_STONE] = true, [SUBCLASS_HERB] = true, [SUBCLASS_ELEMENTAL] = true }
+
 local function ItemMatchesKind(kindKey, item)
-  if kindKey == "tradeGoods" then return item.classId == CLASS_TRADE_GOODS end
+  if kindKey == "tradeGoods" then return item.classId == CLASS_TRADE_GOODS and not TRADE_GOODS_SPLIT_SUBCLASSES[item.subclassId] end
   if kindKey == "reagents" then return item.classId == CLASS_REAGENT end
   if kindKey == "boeGear" then return item.bindType == BIND_ON_EQUIP and (item.classId == CLASS_WEAPON or item.classId == CLASS_ARMOR) end
+  if kindKey == "consumables" then return item.classId == CLASS_CONSUMABLE end
+  if kindKey == "gems" then return item.classId == CLASS_GEM end
+  if kindKey == "recipes" then return item.classId == CLASS_RECIPE end
+  if kindKey == "containers" then return item.classId == CLASS_CONTAINER end
+  if kindKey == "miscellaneous" then return item.classId == CLASS_MISCELLANEOUS end
+  if kindKey == "cloth" then return item.classId == CLASS_TRADE_GOODS and item.subclassId == SUBCLASS_CLOTH end
+  if kindKey == "leather" then return item.classId == CLASS_TRADE_GOODS and item.subclassId == SUBCLASS_LEATHER end
+  if kindKey == "oreAndStone" then return item.classId == CLASS_TRADE_GOODS and item.subclassId == SUBCLASS_METAL_AND_STONE end
+  if kindKey == "herbs" then return item.classId == CLASS_TRADE_GOODS and item.subclassId == SUBCLASS_HERB end
+  if kindKey == "elemental" then return item.classId == CLASS_TRADE_GOODS and item.subclassId == SUBCLASS_ELEMENTAL end
   return false
 end
 
 -- Every kind this add-on knows how to route — used both to build the
--- checkbox row (KIND_FILTERS below, which adds the label) and, here, as
+-- checkbox grid (KIND_FILTERS below, which adds the label) and, here, as
 -- the full set a character routes by default when no box is checked.
-local KIND_KEYS = { "boeGear", "tradeGoods", "reagents" }
+local KIND_KEYS = {
+  "boeGear", "tradeGoods", "reagents", "consumables", "gems", "recipes", "containers", "miscellaneous",
+  "cloth", "leather", "oreAndStone", "herbs", "elemental",
+}
 
 local function SyncedJob()
   local db = _G.RosterbookMailDB
@@ -313,24 +333,32 @@ local function AttachBatch()
   return attached
 end
 
--- Attaches one bag stack of a single item — what clicking a row does.
+-- Attaches every bag stack of a single item (clicking a row) — bags with
+-- "combine stacks" display on can show one count that's really split across
+-- several bag slots (e.g. 40 Light Leather as two 20-stacks), so taking only
+-- the first match here would silently leave the rest behind. Bounded by
+-- free attachment slots, same cap AttachBatch already uses.
 local function AttachSingle(itemId)
   RequireAttachApi()
   if not itemId then return end
-  local freeSlot = FirstFreeAttachSlot()
-  if not freeSlot then
-    print("|cffff9900[" .. ADDON .. "]|r All 12 attachment slots are full — send this batch first.")
-    return
-  end
-  local bagSlot = FindBagSlotsFor({ [itemId] = true })[1]
-  if not bagSlot then
+  local bagSlots = FindBagSlotsFor({ [itemId] = true })
+  if #bagSlots == 0 then
     print("|cffff9900[" .. ADDON .. "]|r Couldn't find that item in your bags anymore.")
     return
   end
-  PickupContainerItemCompat(bagSlot.bag, bagSlot.slot)
-  ClickSendMailItemButton(freeSlot)
-  ClearCursor()
-  sentCounts[itemId] = (sentCounts[itemId] or 0) + bagSlot.count
+  local attached = 0
+  for _, bagSlot in ipairs(bagSlots) do
+    local freeSlot = FirstFreeAttachSlot()
+    if not freeSlot then
+      if attached == 0 then print("|cffff9900[" .. ADDON .. "]|r All 12 attachment slots are full — send this batch first.") end
+      break
+    end
+    PickupContainerItemCompat(bagSlot.bag, bagSlot.slot)
+    ClickSendMailItemButton(freeSlot)
+    ClearCursor()
+    sentCounts[itemId] = (sentCounts[itemId] or 0) + bagSlot.count
+    attached = attached + 1
+  end
   RefreshPanel()
 end
 
@@ -399,7 +427,7 @@ local function FillRecipient(address)
   end
 end
 
--- "Send All" — fills recipient/subject too (only if still blank, so it
+-- "Send Usual" — fills recipient/subject too (only if still blank, so it
 -- never clobbers something already typed) and attaches one batch.
 FillAndAttach = function()
   local job = CurrentJob()
@@ -424,9 +452,31 @@ local PANEL_WIDTH = 300
 
 -- Mirrors mail::Kind — key is what row.kind carries over the wire, label is
 -- what the checkbox shows.
-local KIND_LABELS = { boeGear = "BOE", tradeGoods = "Trade", reagents = "Reagent" }
+local KIND_LABELS = {
+  boeGear = "BOE",
+  tradeGoods = "Trade",
+  reagents = "Reagent",
+  consumables = "Consumable",
+  gems = "Gem",
+  recipes = "Recipe",
+  containers = "Bag",
+  miscellaneous = "Misc",
+  cloth = "Cloth",
+  leather = "Leather",
+  oreAndStone = "Ore/Stone",
+  herbs = "Herb",
+  elemental = "Elemental",
+}
 local KIND_FILTERS = {}
 for _, key in ipairs(KIND_KEYS) do KIND_FILTERS[#KIND_FILTERS + 1] = { key = key, label = KIND_LABELS[key] } end
+
+-- Exposed so Rosterbook_UI's Settings tab can offer the same bank-alt and
+-- category defaults this panel does, instead of a second copy of the keys
+-- and labels drifting out of step with mail::Kind.
+RosterbookMailRunner = RosterbookMailRunner or {}
+RosterbookMailRunner.KIND_FILTERS = KIND_FILTERS
+RosterbookMailRunner.Settings = Settings
+RosterbookMailRunner.OtherCharacters = OtherCharacters
 
 local panel, scroll, scrollChild
 local itemRows = {}
@@ -547,7 +597,7 @@ local function EnsurePanel()
 
   local sendAll = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   sendAll:SetSize(80, 22)
-  sendAll:SetText("Send All")
+  sendAll:SetText("Send Usual")
   sendAll:SetPoint("LEFT", bankAlt, "RIGHT", 6, 0)
   sendAll:SetScript("OnClick", Guarded(FillAndAttach))
   panel.sendAll = sendAll
@@ -592,17 +642,21 @@ local function EnsurePanel()
   -- restricts it to just those. Only applies to that standalone case: once
   -- the desktop app has a job for this character, its own kind choice
   -- already decided this.
+  -- Two-column grid now that there are 8 kinds — a single row stopped
+  -- fitting once BoeGear/TradeGoods/Reagents grew to include Consumables,
+  -- Gems, Recipes, Containers and Miscellaneous.
   panel.kindChecks = {}
   local kindSettings = Settings().kinds
-  local prevCheck
-  for _, kind in ipairs(KIND_FILTERS) do
+  local KIND_COLS = 2
+  local KIND_COL_WIDTH = 140
+  local KIND_ROW_HEIGHT = 18
+  local lastCheck
+  for i, kind in ipairs(KIND_FILTERS) do
+    local col = (i - 1) % KIND_COLS
+    local row = math.floor((i - 1) / KIND_COLS)
     local check = CreateFrame("CheckButton", "RosterbookMailRunnerFilter" .. kind.key, panel, "UICheckButtonTemplate")
     check:SetSize(20, 20)
-    if prevCheck then
-      check:SetPoint("LEFT", prevCheck, "RIGHT", 56, 0)
-    else
-      check:SetPoint("TOPLEFT", status, "BOTTOMLEFT", -2, -6)
-    end
+    check:SetPoint("TOPLEFT", status, "BOTTOMLEFT", -2 + col * KIND_COL_WIDTH, -6 - row * KIND_ROW_HEIGHT)
     check:SetChecked(kindSettings[kind.key] or false)
     check.text = _G[check:GetName() .. "Text"]
     check.text:SetText(kind.label)
@@ -612,11 +666,12 @@ local function EnsurePanel()
       RefreshPanel()
     end))
     panel.kindChecks[kind.key] = check
-    prevCheck = check
+    lastCheck = check
   end
+  panel.kindGridRows = math.ceil(#KIND_FILTERS / KIND_COLS)
 
   scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", status, "BOTTOMLEFT", 0, -26)
+  scroll:SetPoint("TOPLEFT", status, "BOTTOMLEFT", 0, -6 - panel.kindGridRows * KIND_ROW_HEIGHT - 6)
   scroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -26, 40)
 
   scrollChild = CreateFrame("Frame", nil, scroll)

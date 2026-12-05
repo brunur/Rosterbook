@@ -115,7 +115,7 @@ function icon(item, count = 0, opp = null) {
   // this one has been read; RosterBook's drawing otherwise (and if it fails to load).
   const g = cur();
   const pic = item.icon && g?.iconSet?.has(item.icon)
-    ? `<img class="gp" src="/api/icon/${encodeURIComponent(g.id)}/${item.icon}" alt="" loading="lazy" decoding="async">`
+    ? `<img class="gp" data-src="/api/icon/${encodeURIComponent(g.id)}/${item.icon}" alt="" decoding="async">`
     : '';
   const pct = opp?.priceTrend?.pctVsAverage;
   const oppCls = pct > 5 ? ' ok' : pct < -5 ? ' bad' : '';
@@ -130,6 +130,80 @@ document.addEventListener('error', (e) => {
     e.target.remove();
   }
 }, true);
+
+// Real lazy-loading for item pictures, done by hand rather than trusting
+// <img loading="lazy">: several WebViews (notably webkit2gtk, what Tauri
+// uses on Linux) don't defer it at all, so every <img> on a long list (e.g.
+// 150+ rows in Opportunities) fires its request the instant it's inserted.
+// That burst of simultaneous requests is what froze the window — scrolling
+// kept going, but icons stopped arriving and eventually input stopped being
+// handled too. Deferring the real `src` until an image is actually near the
+// viewport bounds concurrent requests for a long scrolling list, but a grid
+// that's mostly on-screen already (a full bank tab, say) still asks for
+// every icon on it at once the moment it's inserted. So loads are also
+// queued through a small concurrency limit, same as the browser would do
+// over a slow connection, rather than firing them all at webkit2gtk together.
+const ICON_CONCURRENCY = 6;
+const iconQueue = [];
+let iconsInFlight = 0;
+
+// A slot whose picture never finishes (load nor error) would otherwise sit
+// blank forever, hiding the glyph underneath it for good — give up on it
+// after a few seconds and fall back to the glyph like a real error would.
+const ICON_TIMEOUT_MS = 6000;
+
+function pumpIconQueue() {
+  while (iconsInFlight < ICON_CONCURRENCY && iconQueue.length) {
+    const img = iconQueue.shift();
+    const src = img.dataset.src;
+    delete img.dataset.src;
+    if (!src) continue;
+    iconsInFlight++;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      img.src = '';
+      img.parentElement?.classList.remove('has-pic');
+      img.remove();
+      iconsInFlight--;
+      pumpIconQueue();
+    }, ICON_TIMEOUT_MS);
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      iconsInFlight--;
+      pumpIconQueue();
+    };
+    img.addEventListener('load', done, { once: true });
+    img.addEventListener('error', done, { once: true });
+    img.src = src;
+  }
+}
+
+const iconObserver = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    const img = e.target;
+    iconObserver.unobserve(img);
+    iconQueue.push(img);
+  }
+  pumpIconQueue();
+}, { rootMargin: '300px' });
+
+// Render functions replace innerHTML wholesale rather than patching the DOM,
+// so rather than hunting down every call site that can produce a `.gp`
+// image, one observer watches the whole document for them as they appear.
+new MutationObserver((mutations) => {
+  for (const m of mutations) {
+    for (const node of m.addedNodes) {
+      if (!(node instanceof Element)) continue;
+      if (node.matches?.('img.gp[data-src]')) iconObserver.observe(node);
+      for (const img of node.querySelectorAll?.('img.gp[data-src]') ?? []) iconObserver.observe(img);
+    }
+  }
+}).observe(document.body, { childList: true, subtree: true });
 
 const slotsUsed = (bags) => bags.reduce((a, b) => [a[0] + (b.size - b.free), a[1] + b.size], [0, 0]);
 
@@ -155,9 +229,6 @@ function viewOf(g) {
   for (const k of ['order', 'pinned', 'hidden']) g.view[k] = g.view[k] || [];
   g.view.filters = g.view.filters || {};
   for (const k of ['realms', 'factions', 'races', 'classes']) g.view.filters[k] = g.view.filters[k] || [];
-  g.view.mail = g.view.mail || {};
-  g.view.mail.bankAltKey = g.view.mail.bankAltKey || null;
-  g.view.mail.kinds = g.view.mail.kinds || [];
   return g.view;
 }
 
@@ -1296,10 +1367,22 @@ async function renderOpportunities() {
 }
 
 // ---------- mail (bank-alt routing) ----------
+// Mirrors mail::Kind::ALL in crates/core/src/mail.rs — same keys/labels, kept
+// in step by hand (no way to share them between Rust and this plain JS file).
 const MAIL_KINDS = [
   ['tradeGoods', 'Trade Goods'],
   ['reagents', 'Reagents'],
   ['boeGear', 'Bind on Equip Gear'],
+  ['consumables', 'Consumables'],
+  ['gems', 'Gems'],
+  ['recipes', 'Recipes'],
+  ['containers', 'Containers'],
+  ['miscellaneous', 'Miscellaneous'],
+  ['cloth', 'Cloth'],
+  ['leather', 'Leather'],
+  ['oreAndStone', 'Ore & Stone'],
+  ['herbs', 'Herbs'],
+  ['elemental', 'Elemental'],
 ];
 
 function openMail() {
@@ -1307,59 +1390,48 @@ function openMail() {
   renderMail();
 }
 
+// The bank alt and kind choices live in the in-game RosterbookMailRunner
+// add-on, not here — they work with no desktop app running at all, and
+// this app never overwrites them. This sheet just shows the add-on's
+// current choices and what they work out to mail where right now; to
+// change them, use Settings → Mail in the in-game panel.
 async function renderMail() {
   const g = cur();
   if (!g) {
     sheetBody.innerHTML = '<p class="note">Add a game in Settings first.</p>';
     return;
   }
-  const view = viewOf(g);
 
-  const draw = async () => {
-    let jobs = [];
-    try {
-      jobs = await api('GET', `/api/mail/${encodeURIComponent(g.id)}`);
-    } catch (e) {
-      sheetBody.innerHTML = `<p class="note">${esc(e.message)}</p>`;
-      return;
-    }
+  let status;
+  try {
+    status = await api('GET', `/api/mail/${encodeURIComponent(g.id)}`);
+  } catch (e) {
+    sheetBody.innerHTML = `<p class="note">${esc(e.message)}</p>`;
+    return;
+  }
 
-    const settingsHtml = `
-      <div class="profit-controls">
-        <label>Bank alt <select id="mail-bankalt">
-          <option value=""${view.mail.bankAltKey ? '' : ' selected'}>Off</option>
-          ${g.characters.map((c) => `<option value="${esc(c.key)}"${view.mail.bankAltKey === c.key ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}
-        </select></label>
-        ${MAIL_KINDS.map(([k, label]) => `<label class="checkbox"><input type="checkbox" data-mail-kind="${k}"${view.mail.kinds.includes(k) ? ' checked' : ''}> ${esc(label)}</label>`).join('')}
-      </div>`;
+  const kindLabels = status.kinds.map((k) => MAIL_KINDS.find(([key]) => key === k)?.[1] ?? k);
+  const summaryHtml = `
+    <p class="hint">Set in-game — Settings → Mail in the in-game panel. Items sitting in bags
+    (never the bank — only what's carried can be mailed) that match these, grouped by who should mail
+    them to the bank alt. Nothing is sent automatically; this just shows what's waiting.</p>
+    <div class="profit-controls">
+      <span class="chip">Bank alt: <b>${status.bankAlt ? esc(status.bankAlt.name) : 'Off'}</b></span>
+      ${kindLabels.length ? kindLabels.map((l) => `<span class="chip">${esc(l)}</span>`).join('') : '<span class="chip">No categories ticked</span>'}
+    </div>`;
 
-    const list = jobs.flatMap((job) => job.items.map((r) => `
-      <li class="profit-row">
-        ${icon({ icon: r.icon, quality: r.quality })}
-        <span class="who"><b>${esc(r.name)}</b><span class="hint">${esc(job.character)} → ${esc(job.recipient)}</span></span>
-        <span class="amt">x${r.count}</span>
-      </li>`)).join('');
+  const list = status.jobs.flatMap((job) => job.items.map((r) => `
+    <li class="profit-row">
+      ${icon({ icon: r.icon, quality: r.quality })}
+      <span class="who"><b>${esc(r.name)}</b><span class="hint">${esc(job.character)} → ${esc(job.recipient)}</span></span>
+      <span class="amt">x${r.count}</span>
+    </li>`)).join('');
 
-    sheetBody.innerHTML = `
-      <div class="group">
-        <p class="hint">Items sitting in bags (never the bank — only what you're carrying can be mailed) that match the kinds below, grouped by who should mail them to your bank alt. Nothing is sent automatically; this just says what's waiting.</p>
-        ${settingsHtml}
-        <ul class="profit-list">${list || `<p class="note">${view.mail.bankAltKey ? 'Nothing waiting to be mailed.' : 'Pick a bank alt and at least one kind above.'}</p>`}</ul>
-      </div>`;
-
-    $('#mail-bankalt').addEventListener('change', (e) => {
-      view.mail.bankAltKey = e.target.value || null;
-      saveView(g);
-      draw();
-    });
-    sheetBody.querySelectorAll('[data-mail-kind]').forEach((el) => el.addEventListener('change', (e) => {
-      const k = e.target.dataset.mailKind;
-      view.mail.kinds = e.target.checked ? [...view.mail.kinds, k] : view.mail.kinds.filter((x) => x !== k);
-      saveView(g);
-      draw();
-    }));
-  };
-  draw();
+  sheetBody.innerHTML = `
+    <div class="group">
+      ${summaryHtml}
+      <ul class="profit-list">${list || `<p class="note">${status.bankAlt ? 'Nothing waiting to be mailed.' : 'No bank alt chosen in-game yet.'}</p>`}</ul>
+    </div>`;
 }
 
 sheetBody.addEventListener('click', async (e) => {
@@ -1556,12 +1628,34 @@ async function loadOpportunities() {
   state.opp = { gameId: g.id, byKey };
 }
 
+// The PC can fire several 'update' events back to back (e.g. reloading more
+// than one game bumps once per game), each wanting a full /api/data refetch
+// and re-render. Doing that for every single event rather than coalescing
+// overlapping requests is what made the window pile up rebuilds of a big
+// character faster than webkit2gtk could get through one of them, which
+// looked like a freeze: icons stuck mid-load and clicks going unanswered.
+// A refresh already running absorbs any event that arrives during it,
+// running at most once more right after, however many came in meanwhile.
+let refreshing = false;
+let refreshAgain = false;
+function requestRefresh() {
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
+  fetchData()
+    .then(() => setStatus('live', updatedLabel()))
+    .catch(() => {})
+    .finally(() => {
+      refreshing = false;
+      if (refreshAgain) { refreshAgain = false; requestRefresh(); }
+    });
+}
+
 let es;
 function connect() {
   es?.close();
   es = new EventSource('/api/events');
-  es.addEventListener('hello', () => fetchData().then(() => setStatus('live', updatedLabel())).catch(() => {}));
-  es.addEventListener('update', () => fetchData().then(() => setStatus('live', updatedLabel())).catch(() => {}));
+  es.addEventListener('hello', requestRefresh);
+  es.addEventListener('update', requestRefresh);
   es.onerror = () => setStatus('down', 'PC offline, retrying');
 }
 

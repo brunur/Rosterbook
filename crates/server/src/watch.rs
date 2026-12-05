@@ -28,6 +28,16 @@ impl Watcher {
         let lookup = dirs.clone();
         let mut inner = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(event) = res else { return };
+            // inotify reports a plain read (someone opening the file, not
+            // changing it) the same as a write. We ourselves read
+            // Auctionator.lua whenever an opportunities request comes in —
+            // reacting to that as if WoW had saved would reload and re-sync
+            // every file we watch, which in turn reads Auctionator.lua again,
+            // forever: a self-sustaining loop that never lets the CPU idle.
+            // Only a real create/modify/remove should ever trigger a reload.
+            if event.kind.is_access() || event.kind.is_other() {
+                return;
+            }
             for path in &event.paths {
                 // WoW writes via a temp file + rename, so match on the final name.
                 let Some(name) = path.file_name() else { continue };

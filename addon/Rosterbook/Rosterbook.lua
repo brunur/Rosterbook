@@ -58,7 +58,7 @@ end
 local GetItemInfoInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
 local function itemCategory(itemId)
   if not (GetItemInfoInstant and itemId) then return nil end
-  local ok, _, _, _, equipLoc, _, classId, subclassId = pcall(GetItemInfoInstant, itemId)
+  local ok, _, _, _, equipLoc, _, _, classId, subclassId = pcall(GetItemInfoInstant, itemId)
   if not ok then return nil end
   return classId, subclassId, (equipLoc and equipLoc ~= "") and equipLoc or nil
 end

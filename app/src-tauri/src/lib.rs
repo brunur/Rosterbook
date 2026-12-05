@@ -37,6 +37,16 @@ struct Shared {
 }
 
 pub fn run() {
+    // WebKitGTK's Skia GPU render path hangs page input after a while on
+    // some drivers (window keeps responding, but clicks inside the page
+    // stop doing anything) — force Skia's CPU path instead. Must be set
+    // before the webview is created.
+    for (k, v) in [("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1"), ("WEBKIT_DISABLE_COMPOSITING_MODE", "1")] {
+        if std::env::var(k).is_err() {
+            std::env::set_var(k, v);
+        }
+    }
+
     let app = tauri::Builder::default()
         // Must be first: a second launch just brings the existing window forward.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app, "/")))

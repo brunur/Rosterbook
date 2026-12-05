@@ -235,6 +235,11 @@ impl Inner {
     /// add-on's own SavedVariables file. Same best-effort shape as
     /// `sync_opportunities_addon`: no game folder, or the write failing,
     /// just leaves the tab showing its last synced snapshot.
+    ///
+    /// The bank alt and kind choices themselves come from
+    /// `RosterbookMailRunner`'s own SavedVariables file, not from this app's
+    /// settings — see `mail::load_rules`. The in-game add-on is the source
+    /// of truth for them; this only recomputes jobs from whatever it says.
     pub async fn sync_mail_addon(self: &Arc<Self>, id: &str) {
         let Some(sv_dir) = self.settings.read().await.games.iter().find(|g| g.id == id).map(|g| g.saved_variables_dir.clone()) else {
             return;
@@ -242,7 +247,10 @@ impl Inner {
         let Some(data) = self.games.read().await.get(id).cloned() else {
             return;
         };
-        let rules = self.settings.read().await.view(id).mail;
+        let rules = {
+            let dir = sv_dir.clone();
+            tokio::task::spawn_blocking(move || mail::load_rules(&dir)).await.unwrap_or_default()
+        };
         let jobs = mail::plan(&data, &rules);
         let ts = now();
         let result = tokio::task::spawn_blocking(move || std::fs::write(sv_dir.join("RosterbookMail.lua"), mail::to_lua_sync(&jobs, ts))).await;
@@ -877,18 +885,43 @@ async fn get_opportunities(State(s): State<AppState>, Extension(role): Extension
     Json(compute_opportunities(&s, &game, sv_dir).await).into_response()
 }
 
-/// What to mail where: items sitting in bags that match the player's
-/// bank-alt kind rules, grouped by sender — see `mail::plan`. An account
-/// with no bank alt chosen gets an empty list rather than an error.
+/// Current bank-alt mail routing, read-only: the bank alt and kind choices
+/// set in-game (`RosterbookMailRunner` is their only source of truth — see
+/// `mail::load_rules`), plus what that works out to mail where right now.
+/// The desktop app never writes these choices; it only ever shows them.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MailStatus {
+    bank_alt: Option<CharacterRef>,
+    kinds: Vec<String>,
+    jobs: Vec<mail::MailJob>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CharacterRef {
+    key: String,
+    name: String,
+}
+
 async fn get_mail(State(s): State<AppState>, Extension(role): Extension<Role>, UrlPath(game): UrlPath<String>) -> Response {
     if let Err(r) = need_view(&role) {
         return r;
     }
     let Some(data) = s.games.read().await.get(&game).cloned() else {
-        return Json(Vec::<mail::MailJob>::new()).into_response();
+        return Json(MailStatus { bank_alt: None, kinds: Vec::new(), jobs: Vec::new() }).into_response();
     };
-    let rules = s.settings.read().await.view(&game).mail;
-    Json(mail::plan(&data, &rules)).into_response()
+    let Some(sv_dir) = s.settings.read().await.games.iter().find(|g| g.id == game).map(|g| g.saved_variables_dir.clone()) else {
+        return Json(MailStatus { bank_alt: None, kinds: Vec::new(), jobs: Vec::new() }).into_response();
+    };
+    let rules = tokio::task::spawn_blocking(move || mail::load_rules(&sv_dir)).await.unwrap_or_default();
+    let bank_alt = rules
+        .bank_alt_key
+        .as_ref()
+        .and_then(|key| data.characters.iter().find(|c| &c.key == key))
+        .map(|c| CharacterRef { key: c.key.clone(), name: c.name.clone() });
+    let jobs = mail::plan(&data, &rules);
+    Json(MailStatus { bank_alt, kinds: rules.kinds, jobs }).into_response()
 }
 
 /// A cached item picture. Paths come only from the cache, never from the request.
