@@ -2,6 +2,13 @@
 
 All notable changes to the RosterBook add-ons. Dates are release-tag dates; versions refer to `Rosterbook`/`Rosterbook_UI` unless noted.
 
+## 0.6.3
+
+**Added**
+- List/compact view toggle for Gear, Bags and Bank — compact shows icon-only grids like the in-game bags, list keeps icon + name; the toggle sits above the tab row and applies everywhere
+- Blizzard theme (Settings → Appearance): native dialog border, portrait and gold accent, to match the game's own UI instead of the flat default look
+- Gear tab redesigned as a paperdoll: slots laid out in two labelled columns (Head–Wrist, Hands–Trinkets) with the weapon slots centred underneath, same arrangement as the character pane
+
 ## 0.6.2
 
 **Fixed**

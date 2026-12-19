@@ -53,8 +53,9 @@ local BASE_FONT_SIZE = math.floor(select(2, GameFontHighlightSmall:GetFont()) + 
 -- a Mail section (bank alt + usual categories) below the existing controls
 -- — the view isn't scrollable, so the default has to be tall enough to show
 -- all of it without resizing. Grows again as RosterbookMailRunner.KIND_FILTERS
--- grows (it drives the checkbox grid's row count here too).
-local WIDTH, HEIGHT = 800, 740
+-- grows (it drives the checkbox grid's row count here too), and again for
+-- the Theme dropdown above Border/Font/Status bar.
+local WIDTH, HEIGHT = 800, 788
 local MIN_WIDTH, MIN_HEIGHT = 620, 360
 -- The character-list column isn't user-draggable — it's a fixed fraction of
 -- the frame's own width, between MIN_LIST_W and whatever leaves the
@@ -63,10 +64,14 @@ local MIN_WIDTH, MIN_HEIGHT = 620, 360
 -- width). Resizing the whole window (the bottom-right grip) is what grows
 -- or shrinks both sides, proportionally, same as text size does.
 local LIST_RATIO = 0.42
-local MIN_LIST_W, MIN_DETAIL_W = 200, 260
+-- MIN_LIST_W has to fit the character list's own 7-column grid (see
+-- CHAR_COL_FIXED/CHAR_COL_WEIGHT) legibly — below this, columns got so
+-- narrow that headers and values started truncating/overlapping instead
+-- of just scaling down with the rest of the window.
+local MIN_LIST_W, MIN_DETAIL_W = 380, 260
 
 local DEFAULTS = {
-  opacity = 0.95,        -- background only; text and borders stay solid
+  opacity = 1,           -- background only; text and borders stay solid
   scale = 1.0,
   fontSize = BASE_FONT_SIZE,
   locked = false,
@@ -78,6 +83,8 @@ local DEFAULTS = {
   fontStyle = "Default", -- LibSharedMedia font name, or "Default" for the game's own font
   statusbarStyle = "Default", -- LibSharedMedia statusbar name, or "Default" for the stock Blizzard texture
   useEUISkin = true,     -- match EllesmereUI's look when that add-on is installed
+  theme = "Default",     -- colour preset; see THEMES below. "Default" is this window's own flat look
+  itemViewMode = "list", -- "list" (icon+name+qty) or "compact" (icon-only) for the gear/bags/bank grids
 }
 
 local function loadSettings()
@@ -108,21 +115,46 @@ Fonts.row:CopyFontObject(GameFontHighlightSmall)
 Fonts.header:CopyFontObject(GameFontNormal)
 Fonts.title:CopyFontObject(GameFontNormalLarge)
 
--- Right-edge x offsets (from the row's own right edge) for the character
--- list's columns — all vertically centred on one line, left to right: class
--- icon, name, Level, profession icons, RXP, Gold, Mail. Shared by the rows
--- and their header labels so they all line up regardless of any one
--- column's text width.
-local MAIL_COL_X, GOLD_COL_X, RXP_COL_X = -4, -26, -80
--- Up to PROF_MAX profession-icon slots, between Level and RXP. PROF_COL_X[1]
--- is rightmost (closest to RXP), PROF_COL_X[PROF_MAX] leftmost (closest to
--- Level).
 local PROF_ICON_SIZE, PROF_MAX = 14, 4
-local PROF_COL_X = {}
-for i = 1, PROF_MAX do PROF_COL_X[i] = -126 - (i - 1) * (PROF_ICON_SIZE + 2) end
--- Level sits right after the name (the rested-icon badge chains dynamically
--- off it, so it sits just to the level's left).
-local LEVEL_COL_X = PROF_COL_X[PROF_MAX] - 32
+
+-- The character list's 7 columns (class icon, name, Level, profession
+-- icons, RXP, Gold, Mail) as a left-to-right grid spanning the full row
+-- width, recomputed whenever that width changes (see recalcCharCols,
+-- called from both positionColumns and SetRows) so the whole list is used
+-- and every row and header lines up. Class and Mail are icon-only, so
+-- they get a small fixed width instead of a share of the grid (a
+-- proportional share would just balloon into empty space as the window
+-- grows); everything else splits the rest by weight, Name getting the most
+-- since it holds the longest text.
+local CHAR_COL_ORDER = { "class", "name", "lvl", "prof", "rxp", "gold", "mail" }
+local CHAR_COL_FIXED = { class = 46, mail = 40 }
+local CHAR_COL_WEIGHT = { name = 2.2, lvl = 1, prof = 2.4, rxp = 1.2, gold = 1.2 }
+-- Extra left padding opening up a clearer gap after the class icon (before
+-- Name) and after Level (before the profession icons/header).
+local NAME_LEFT_PAD = 8
+local PROF_LEFT_PAD = 60
+-- Right-hand slack left out of the grid entirely, so the rightmost column
+-- (Mail) stops short of the list's own scrollbar instead of running under it.
+local CHAR_GRID_RIGHT_PAD = 20
+local CHAR_COL = {} -- CHAR_COL[name] = { left = x, right = x }, x relative to the row's own left edge
+local charColWidth -- the row width CHAR_COL was last computed for
+
+local function recalcCharCols(width)
+  if charColWidth == width then return end
+  charColWidth = width
+  local fixedTotal = 0
+  for _, w in pairs(CHAR_COL_FIXED) do fixedTotal = fixedTotal + w end
+  local flexWidth = width - fixedTotal
+  local totalWeight = 0
+  for _, w in pairs(CHAR_COL_WEIGHT) do totalWeight = totalWeight + w end
+  local x = 0
+  for _, name in ipairs(CHAR_COL_ORDER) do
+    local w = CHAR_COL_FIXED[name] or (flexWidth * (CHAR_COL_WEIGHT[name] / totalWeight))
+    CHAR_COL[name] = { left = x, right = x + w }
+    x = x + w
+  end
+end
+
 -- Fixed right edge for a row's optional action label (e.g. "Sell AH" /
 -- "Disenchant" on the Deals tab) — anchoring it here, not to `right`'s own
 -- width, keeps the value column flush regardless of label length.
@@ -188,11 +220,46 @@ local WHITE = "|cffffffff"
 local ACCENT_HEX = "|cff9d8cff"
 local QUESTION_MARK = "Interface\\Icons\\INV_Misc_QuestionMark"
 
--- Flat colour theme, to match the desktop app's look.
-local THEME = {
-  bg = { 0.067, 0.078, 0.102 },      -- window background
-  border = { 0.16, 0.18, 0.22 },     -- window border / divider
-  accent = { 0.62, 0.55, 0.95 },     -- lavender accent (selection, active tab)
+-- Colour presets, picked in Settings > Appearance > Theme. "Default" is this
+-- window's own flat look, matching the desktop app; others recolour it to
+-- taste without changing any layout. THEME is reassigned (not mutated) by
+-- applySettings() below, so every function here that reads THEME.bg/border/
+-- accent at call time picks up the active preset automatically.
+-- "Match current UI" isn't a colour preset of its own — picking it instead
+-- hands the window over to whichever supported skinning add-on is installed
+-- (today: EllesmereUI, via its public RegisterSkin API). With none installed
+-- it behaves like "Default".
+local THEME_ORDER = { "Default", "Blizzard", "Match current UI" }
+local THEMES = {
+  Default = {
+    bg = { 0.067, 0.078, 0.102 },      -- window background
+    border = { 0.16, 0.18, 0.22 },     -- window border / divider
+    accent = { 0.62, 0.55, 0.95 },     -- lavender accent (selection, active tab)
+  },
+  Blizzard = {
+    bg = { 0.086, 0.09, 0.11 },        -- dark slate-blue, like a Blizzard dialog's own backdrop
+    border = { 0.788, 0.675, 0.416 },  -- tan/gold window trim
+    accent = { 1, 0.82, 0 },           -- Blizzard's own gold (NORMAL_FONT_COLOR)
+    tabActiveBg = { 0.32, 0.26, 0.14 },   -- darker tan fill for the active tab
+    tabActiveText = { 1, 0.9, 0.55 },     -- lighter gold text on that fill
+  },
+}
+-- The game's own base UI font, used by the Blizzard theme in place of this
+-- window's usual script-style heading font.
+local BLIZZARD_FONT = "Fonts\\FRIZQT__.ttf"
+local THEME = THEMES.Default
+
+-- Real Blizzard dialog art (the same backdrop table Blizzard's own
+-- BACKDROP_DIALOG_32_32 constant uses) — the fallback for the Blizzard
+-- theme's window border on a client old enough that DialogBorderDarkTemplate
+-- (a Dragonflight-era addition) doesn't exist, e.g. an older WoW Forever
+-- interface version. Plain texture paths, not a template, so they work on
+-- any client that has the base Interface\DialogFrame art at all.
+local BLIZZARD_DIALOG_BACKDROP = {
+  bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+  edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+  tile = true, tileSize = 32, edgeSize = 32,
+  insets = { left = 11, right = 12, top = 12, bottom = 11 },
 }
 
 local GetItemIconCompat = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
@@ -382,12 +449,17 @@ end
 -- ---------------------------------------------------------------------------
 -- Widgets
 -- ---------------------------------------------------------------------------
+-- Second return is whether `template` actually applied — a template unknown
+-- on this client (an older WoW Forever interface version, say) doesn't
+-- error here, it just falls back to a bare untemplated frame, and a caller
+-- that assumes the fallback IS the template would show a blank/transparent
+-- frame instead of recognizing the template never took.
 local function tryCreate(kind, name, parent, template)
   if template then
     local ok, f = pcall(CreateFrame, kind, name, parent, template)
-    if ok and f then return f end
+    if ok and f then return f, true end
   end
-  return CreateFrame(kind, name, parent)
+  return CreateFrame(kind, name, parent), false
 end
 
 local function setBackdrop(f, alpha)
@@ -418,12 +490,24 @@ local function urlBox(parent, text)
   return b
 end
 
+-- Every button() below, so refitButtons() (called from applySettings, see
+-- autoFontDelta) can widen any of them whose label no longer fits once the
+-- shared row font grows — the button frame's own width doesn't follow its
+-- font size automatically the way the label's FontString does.
+local AUTO_FIT_BUTTONS = {}
+local function refitButtons()
+  for _, b in ipairs(AUTO_FIT_BUTTONS) do
+    b:SetWidth(math.max(b._minWidth, math.ceil(b.fs:GetStringWidth()) + 16))
+  end
+end
+
 -- A flat, borderless-background button — built by hand instead of from
 -- UIPanelButtonTemplate, so a global button-reskinning add-on (common ones
 -- recolour every Blizzard-template button, e.g. red) has no stock texture of
 -- ours to recolour.
 local function button(parent, text, width, onClick)
   local b = tryCreate("Button", nil, parent, "BackdropTemplate")
+  b._minWidth = width
   b:SetSize(width, 22)
   if b.SetBackdrop then
     b:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
@@ -440,6 +524,7 @@ local function button(parent, text, width, onClick)
   b:SetText(text)
   b:SetScript("OnClick", onClick)
   if EUI_Skin then EUI_Skin.Button(b) end
+  table.insert(AUTO_FIT_BUTTONS, b)
   return b
 end
 
@@ -620,15 +705,15 @@ local function rowList(parent, rowWidth)
       row.rxp:ClearAllPoints()
 
       if kind == "character" then
-        -- One reading line, left to right: class icon, name, level, RXP,
-        -- gold, mail. Level/RXP/Gold/Mail each anchor their own right edge
-        -- at a fixed offset (not to each other, and not top/bottom of a
-        -- two-line card like before) so all four stay in straight columns,
-        -- vertically centred with the name, regardless of any one column's
-        -- text width.
+        -- A 7-column grid spanning the row's full width, left to right:
+        -- class icon, name, level, profession icons, RXP, gold, mail. All
+        -- columns are shared with the header labels via CHAR_COL/
+        -- recalcCharCols so everything lines up and the full list width
+        -- is used, regardless of any one column's text width.
+        recalcCharCols(rowWidth)
         local iconSize = Metrics.character - 2
         row.icon:SetSize(iconSize, iconSize)
-        row.icon:SetPoint("LEFT", indent, 0)
+        row.icon:SetPoint("LEFT", indent + CHAR_COL.class.left, 0)
         local tex = spec.classToken and CLASS_ICON_FILE[spec.classToken]
         if tex then
           row.icon:SetTexture(tex)
@@ -637,28 +722,28 @@ local function rowList(parent, rowWidth)
         else
           row.icon:Hide()
         end
-        local textIndent = tex and (indent + iconSize + 6) or indent
-        row.text:SetPoint("LEFT", textIndent, 0)
-        row.text:SetPoint("RIGHT", row, "RIGHT", LEVEL_COL_X - 10, 0)
+        row.text:SetPoint("LEFT", indent + CHAR_COL.name.left + NAME_LEFT_PAD, 0)
+        row.text:SetPoint("RIGHT", row, "LEFT", CHAR_COL.name.right - 6, 0)
         row.subtitle:Hide()
         row.right:ClearAllPoints()
-        row.right:SetPoint("RIGHT", LEVEL_COL_X, 0)
-        row.rightBottom:SetPoint("RIGHT", GOLD_COL_X, 0)
+        row.right:SetPoint("RIGHT", row, "LEFT", CHAR_COL.lvl.right - 6, 0)
+        row.rightBottom:ClearAllPoints()
+        row.rightBottom:SetPoint("RIGHT", row, "LEFT", CHAR_COL.gold.right - 6, 0)
         row.rightBottom:SetText(spec.rightBottom or "")
         row.rightBottom:Show()
-        row.rxp:SetPoint("RIGHT", RXP_COL_X, 0)
+        row.rxp:SetPoint("RIGHT", row, "LEFT", CHAR_COL.rxp.right - 6, 0)
         row.rxp:SetText(spec.rxp or "")
         row.rxp:SetTextColor(0.55, 0.75, 1)
         row.rxp:Show()
         row.rightLabel:Hide()
         row.mailIcon:ClearAllPoints()
-        row.mailIcon:SetPoint("RIGHT", MAIL_COL_X, 0)
+        row.mailIcon:SetPoint("CENTER", row, "LEFT", (CHAR_COL.mail.left + CHAR_COL.mail.right) / 2, 0)
         if spec.mail then row.mailIcon:Show() else row.mailIcon:Hide() end
         for i = 1, PROF_MAX do
           local t, tex2 = row.profIcons[i], spec.profIcons and spec.profIcons[i]
           t:ClearAllPoints()
           if tex2 then
-            t:SetPoint("RIGHT", PROF_COL_X[i], 0)
+            t:SetPoint("LEFT", row, "LEFT", CHAR_COL.prof.left + PROF_LEFT_PAD + (i - 1) * (PROF_ICON_SIZE + 2), 0)
             t:SetTexture(tex2)
             t:Show()
           else
@@ -708,7 +793,7 @@ local function rowList(parent, rowWidth)
       -- Character rows already anchored row.mailIcon to its own fixed
       -- column above; everywhere else it still chains off row.right.
       if kind ~= "character" then placeBadge(row.mailIcon, spec.mail) end
-      placeBadge(row.restIcon, spec.rested)
+      if kind ~= "character" then placeBadge(row.restIcon, spec.rested) else row.restIcon:Hide() end
 
       if kind == "bar" and spec.bar then
         local b = spec.bar
@@ -731,7 +816,12 @@ local function rowList(parent, rowWidth)
           row.text:SetPoint("RIGHT", spec.rightLabel and row.rightLabel or row.right, "LEFT", -8, 0)
         end
       end
-      if spec.selected then row.sel:Show() else row.sel:Hide() end
+      if spec.selected then
+        row.sel:SetColorTexture(THEME.accent[1], THEME.accent[2], THEME.accent[3], 0.12)
+        row.sel:Show()
+      else
+        row.sel:Hide()
+      end
       if spec.barColor then
         row.accent:SetColorTexture(spec.barColor[1], spec.barColor[2], spec.barColor[3], 0.9)
         row.accent:Show()
@@ -786,7 +876,11 @@ local function tileGrid(parent)
   local tiles = {}
   local api = {}
   function api.SetTiles(items, width)
-    local cols, gap, th = 4, 8, 46
+    -- Reflows column count by width (same technique as itemGrid), instead
+    -- of a fixed 4 that gets cramped in a narrow window or leaves wasted
+    -- space in a wide one.
+    local gap, minW, th = 8, 150, 46
+    local cols = math.max(1, math.floor((width + gap) / (minW + gap)))
     local tw = math.floor((width - gap * (cols - 1)) / cols)
     for i, it in ipairs(items) do
       local tile = tiles[i] or makeTile(holder)
@@ -815,7 +909,11 @@ local function makeItemTile(parent)
   t:RegisterForClicks("AnyUp")
   if t.SetBackdrop then
     t:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-    t:SetBackdropColor(1, 1, 1, 0.03)
+    if cfg.settings.theme == "Blizzard" then
+      t:SetBackdropColor(THEME.bg[1], THEME.bg[2], THEME.bg[3], 0.6)
+    else
+      t:SetBackdropColor(1, 1, 1, 0.03)
+    end
     t:SetBackdropBorderColor(THEME.border[1], THEME.border[2], THEME.border[3], 1)
   end
   t.icon = t:CreateTexture(nil, "ARTWORK")
@@ -852,15 +950,20 @@ local function makeItemTile(parent)
   return t
 end
 
--- A wrapping grid of item cards, column count fit to width.
+-- A wrapping grid of item cards, column count fit to width. In "compact"
+-- mode (cfg.settings.itemViewMode) tiles shrink to icon-only squares, like
+-- the in-game bag/bank grid; "list" keeps the icon+name+qty card.
 local function itemGrid(parent)
   local holder = CreateFrame("Frame", nil, parent)
   local tiles = {}
   local api = {}
   function api.SetItems(items, width)
+    local compact = cfg.settings.itemViewMode == "compact"
     local gap, minW, th = 8, 140, 40
+    if compact then gap, minW = 4, 36 end
     local cols = math.max(1, math.floor((width + gap) / (minW + gap)))
     local tw = math.floor((width - gap * (cols - 1)) / cols)
+    if compact then tw = math.min(tw, 50); th = tw end
     for i, it in ipairs(items) do
       local tile = tiles[i] or makeItemTile(holder)
       tiles[i] = tile
@@ -869,11 +972,34 @@ local function itemGrid(parent)
       local col, row = (i - 1) % cols, math.floor((i - 1) / cols)
       tile:ClearAllPoints()
       tile:SetPoint("TOPLEFT", col * (tw + gap), -row * (th + gap))
+      tile.icon:ClearAllPoints()
+      if compact then
+        tile.icon:SetSize(tw - 4, tw - 4)
+        tile.icon:SetPoint("CENTER", 0, 0)
+      else
+        tile.icon:SetSize(34, 34)
+        tile.icon:SetPoint("LEFT", 5, 0)
+      end
       tile.icon:SetTexture(it.icon)
       local r, g, b = it.r or 1, it.g or 1, it.b or 1
-      if tile.SetBackdropBorderColor then tile:SetBackdropBorderColor(r, g, b, 1) end
+      -- A common/no-quality item's border is plain white by default; under
+      -- the Blizzard theme that clashes, so it borrows the theme's own tan
+      -- instead. An actual rarity colour (green, blue, purple, ...) is never
+      -- exactly white, so it always wins over this and is left alone.
+      local br, bgr, bb = r, g, b
+      if cfg.settings.theme == "Blizzard" and r == 1 and g == 1 and b == 1 then
+        br, bgr, bb = THEME.border[1], THEME.border[2], THEME.border[3]
+      end
+      if tile.SetBackdropBorderColor then tile:SetBackdropBorderColor(br, bgr, bb, 1) end
+      tile.name:SetShown(not compact)
       tile.name:SetText(it.text or "")
       tile.name:SetTextColor(r, g, b)
+      tile.qty:ClearAllPoints()
+      if compact then
+        tile.qty:SetPoint("BOTTOMRIGHT", tile.icon, "BOTTOMRIGHT", -1, 1)
+      else
+        tile.qty:SetPoint("BOTTOMRIGHT", tile.icon, "BOTTOMRIGHT", 1, -1)
+      end
       tile.qty:SetText(it.right or "")
       tile:Show()
     end
@@ -882,6 +1008,216 @@ local function itemGrid(parent)
     holder:SetSize(width, rows * th + (rows - 1) * gap)
     return holder:GetHeight()
   end
+  api.frame = holder
+  return api
+end
+
+-- The list/compact view toggle shown above the detail pane's XP bar: two
+-- small square buttons, drawn (not game icons) — three bars for the list
+-- card, a 2x2 grid for the icon-only compact grid — the active one tinted
+-- with the theme accent colour.
+local function makeViewToggle(parent)
+  local holder = CreateFrame("Frame", nil, parent)
+
+  local function makeBtn(drawIcon, tooltipText)
+    local b = tryCreate("Button", nil, holder, "BackdropTemplate")
+    b:SetSize(18, 18)
+    if b.SetBackdrop then
+      b:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+      b:SetBackdropColor(1, 1, 1, 0.03)
+      b:SetBackdropBorderColor(THEME.border[1], THEME.border[2], THEME.border[3], 1)
+    end
+    b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+    b.hl:SetAllPoints()
+    b.hl:SetColorTexture(1, 1, 1, 0.08)
+    b:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_TOP")
+      GameTooltip:SetText(tooltipText)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    drawIcon(b)
+    return b
+  end
+
+  holder.list = makeBtn(function(b)
+    b.bars = {}
+    for i = 1, 3 do
+      local t = b:CreateTexture(nil, "ARTWORK")
+      t:SetHeight(2)
+      t:SetPoint("LEFT", 4, 0)
+      t:SetPoint("RIGHT", -4, 0)
+      t:SetPoint("TOP", 0, -3 - (i - 1) * 5)
+      b.bars[i] = t
+    end
+  end, "List view")
+  holder.list:SetPoint("LEFT", 0, 0)
+
+  holder.compact = makeBtn(function(b)
+    b.squares = {}
+    for i = 1, 4 do
+      local t = b:CreateTexture(nil, "ARTWORK")
+      t:SetSize(6, 6)
+      local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
+      t:SetPoint("TOPLEFT", 4 + col * 8, -3 - row * 8)
+      b.squares[i] = t
+    end
+  end, "Compact view")
+  holder.compact:SetPoint("LEFT", holder.list, "RIGHT", 4, 0)
+
+  holder.list:SetScript("OnClick", function() cfg.settings.itemViewMode = "list"; Panel.Refresh() end)
+  holder.compact:SetScript("OnClick", function() cfg.settings.itemViewMode = "compact"; Panel.Refresh() end)
+
+  function holder.Paint()
+    local mode = cfg.settings.itemViewMode
+    for key, b in pairs({ list = holder.list, compact = holder.compact }) do
+      local active = mode == key
+      local tint = active and THEME.accent or THEME.border
+      for _, t in ipairs(b.bars or b.squares) do t:SetColorTexture(tint[1], tint[2], tint[3], 1) end
+      if b.SetBackdropBorderColor then
+        if active then b:SetBackdropBorderColor(THEME.accent[1], THEME.accent[2], THEME.accent[3], 1)
+        else b:SetBackdropBorderColor(THEME.border[1], THEME.border[2], THEME.border[3], 1) end
+      end
+    end
+  end
+
+  holder:SetSize(18 * 2 + 4, 18)
+  return holder
+end
+
+-- The Gear tab's own layout: a fixed two-column paperdoll (left: Head, Neck,
+-- Shoulder, Back, Chest, Shirt, Tabard, Wrist; right: Hands, Waist, Legs,
+-- Feet, the two Finger slots, the two Trinket slots) with the two weapon
+-- slots and Ranged centred in a row underneath — the same slot order and
+-- grouping as Blizzard's own character pane — instead of the free-flowing
+-- wrap grid bags/bank use (see itemGrid/sectionList). Every slot always
+-- shows its label, filled or not, so gear's shape reads at a glance.
+local GEAR_LEFT = { 1, 2, 3, 15, 5, 4, 19, 9 }     -- Head, Neck, Shoulder, Back, Chest, Shirt, Tabard, Wrist
+local GEAR_RIGHT = { 10, 6, 7, 8, 11, 12, 13, 14 } -- Hands, Waist, Legs, Feet, Finger x2, Trinket x2
+local GEAR_BOTTOM = { 16, 17, 18 }                 -- Main Hand, Off Hand, Ranged
+
+local function makeGearSlotRow(parent)
+  local row = CreateFrame("Frame", nil, parent)
+  row.label = row:CreateFontString(nil, "OVERLAY")
+  row.label:SetFontObject(Fonts.row)
+  row.label:SetJustifyH("LEFT")
+  row.label:SetTextColor(0.6, 0.64, 0.72)
+  row.label:SetWidth(64)
+  row.label:SetWordWrap(false)
+  row.label:SetPoint("LEFT", 0, 0)
+  row.tile = makeItemTile(parent)
+  row.tile:SetParent(row)
+  row.tile:SetPoint("LEFT", row.label, "RIGHT", 4, 0)
+  return row
+end
+
+local function gearPaperdoll(parent)
+  local holder = CreateFrame("Frame", nil, parent)
+  holder.itemLevel = holder:CreateFontString(nil, "OVERLAY")
+  holder.itemLevel:SetFontObject(Fonts.row)
+  holder.itemLevel:SetJustifyH("CENTER")
+  holder.itemLevel:SetTextColor(1, 0.82, 0)
+  local rows = { left = {}, right = {}, bottom = {} }
+  local api = {}
+
+  local function layColumn(list, slots, colX, width, compact)
+    local tw = compact and 32 or math.max(90, width - 68)
+    local th = compact and 32 or 36
+    local step = th + 6
+    for i, slot in ipairs(slots) do
+      local row = list[i] or makeGearSlotRow(holder)
+      list[i] = row
+      row:SetSize(width, step - 6)
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", colX, -(i - 1) * step)
+      row.label:SetText(slotName(slot))
+      local tile = row.tile
+      tile:SetSize(tw, th)
+      tile.icon:ClearAllPoints()
+      if compact then
+        tile.icon:SetSize(tw - 4, tw - 4)
+        tile.icon:SetPoint("CENTER", 0, 0)
+      else
+        tile.icon:SetSize(30, 30)
+        tile.icon:SetPoint("LEFT", 4, 0)
+      end
+      tile.name:SetShown(not compact)
+      row:Show()
+      row.__slot = slot
+    end
+    return #slots * step - 6
+  end
+
+  function api.SetGear(c, width)
+    local compact = cfg.settings.itemViewMode == "compact"
+    local colGap = 24
+    local colWidth = math.floor((width - colGap) / 2)
+    local leftH = layColumn(rows.left, GEAR_LEFT, 0, colWidth, compact)
+    local rightH = layColumn(rows.right, GEAR_RIGHT, colWidth + colGap, colWidth, compact)
+    local colsH = math.max(leftH, rightH)
+
+    -- The three weapon slots, centred as one group under both columns.
+    local bw = compact and 32 or math.min(170, colWidth)
+    local bGap = 10
+    local bottomY = -(colsH + 20)
+    local totalW = #GEAR_BOTTOM * bw + (#GEAR_BOTTOM - 1) * bGap
+    local startX = math.floor((width - totalW) / 2)
+    for i, slot in ipairs(GEAR_BOTTOM) do
+      local row = rows.bottom[i] or makeGearSlotRow(holder)
+      rows.bottom[i] = row
+      row.label:Hide() -- weapon row reads fine from the icon/name alone, centred
+      row:SetSize(bw, 36)
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", startX + (i - 1) * (bw + bGap), bottomY)
+      local tile = row.tile
+      tile:ClearAllPoints()
+      tile:SetPoint("LEFT", 0, 0)
+      tile:SetSize(bw, 36)
+      tile.icon:ClearAllPoints()
+      if compact then
+        tile.icon:SetSize(bw - 4, bw - 4)
+        tile.icon:SetPoint("CENTER", 0, 0)
+      else
+        tile.icon:SetSize(30, 30)
+        tile.icon:SetPoint("LEFT", 4, 0)
+      end
+      tile.name:SetShown(not compact)
+      row:Show()
+      row.__slot = slot
+    end
+
+    local bySlot = {}
+    for _, it in ipairs(c.equipment or {}) do bySlot[it.slot] = it end
+    for _, list in pairs(rows) do
+      for _, row in ipairs(list) do
+        local it = bySlot[row.__slot]
+        local tile = row.tile
+        if it then
+          tile.spec = { itemId = it.id, icon = itemIcon(it) }
+          tile.icon:SetTexture(itemIcon(it))
+          local r, g, b = qualityColor(it.quality)
+          if tile.SetBackdropBorderColor then tile:SetBackdropBorderColor(r, g, b, 1) end
+          tile.name:SetText(it.name or ("Item " .. tostring(it.id)))
+          tile.name:SetTextColor(r, g, b)
+        else
+          tile.spec = nil
+          tile.icon:SetTexture(nil)
+          if tile.SetBackdropBorderColor then tile:SetBackdropBorderColor(THEME.border[1], THEME.border[2], THEME.border[3], 1) end
+          tile.name:SetText(GREY .. "Empty|r")
+        end
+      end
+    end
+
+    holder.itemLevel:SetText(c.itemLevel and ("item level %.1f"):format(c.itemLevel) or "")
+    holder.itemLevel:ClearAllPoints()
+    holder.itemLevel:SetPoint("TOP", 0, bottomY - 36 - 10)
+    holder.itemLevel:SetPoint("LEFT", 0, 0)
+    holder.itemLevel:SetPoint("RIGHT", 0, 0)
+
+    holder:SetSize(width, colsH + 20 + 36 + 26)
+    return holder:GetHeight()
+  end
+
   api.frame = holder
   return api
 end
@@ -1087,17 +1423,9 @@ Tabs.professions = function(c)
   return rows
 end
 
--- Gear/bags/bank tabs return a list of sections ({title, right, items, empty})
--- for the sectionList grid rather than flat row specs.
-Tabs.gear = function(c)
-  local gear = {}
-  for _, it in ipairs(c.equipment or {}) do gear[#gear + 1] = it end
-  table.sort(gear, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
-  local items = {}
-  for _, it in ipairs(gear) do items[#items + 1] = itemRow(it, GREY .. slotName(it.slot) .. "|r") end
-  return { { title = "Equipped", right = c.itemLevel and ("item level %.1f"):format(c.itemLevel) or nil,
-             items = items, empty = "Nothing recorded yet." } }
-end
+-- Gear now has its own paperdoll layout (see gearPaperdoll), not the flat
+-- sectionList grid bags/bank use — Tabs.gear is gone; gearPaperdoll.SetGear
+-- reads c.equipment directly.
 
 -- One section per bag, with stacks of the same item added together.
 local function bagSections(sections, bags)
@@ -1300,11 +1628,39 @@ local TAB_ORDER = {
 -- Right-pane vertical layout: name/gold, then subtitle/last-seen, then the
 -- level/XP bar, then the tab row, then each tab's content — same order as
 -- the desktop app.
-local TITLE_TOP, TABS_TOP, CONTENT_TOP = -44, -132, -166
+-- Under the Blizzard theme's native header (portrait + centered title +
+-- search bar below it, instead of our own thin title bar) everything in
+-- the right-hand pane shifts down by this much extra — see setHeaderExtra,
+-- called from applySettings whenever the theme changes.
+-- TABS_TOP/CONTENT_TOP sit further down than before, opening a gap below
+-- the XP bar for the list/compact view toggle (see makeViewToggle) — the
+-- tabs-to-content gap itself is unchanged (both shifted by the same amount).
+local BASE_TITLE_TOP, BASE_TABS_TOP, BASE_CONTENT_TOP, BASE_TOTALTEXT_TOP, BASE_SETTINGSVIEW_TOP
+  = -44, -150, -184, -40, -110
+local TITLE_TOP, TABS_TOP, CONTENT_TOP = BASE_TITLE_TOP, BASE_TABS_TOP, BASE_CONTENT_TOP
+local TOTALTEXT_TOP = BASE_TOTALTEXT_TOP
+local SETTINGSVIEW_TOP = BASE_SETTINGSVIEW_TOP
+local function setHeaderExtra(extra)
+  TITLE_TOP = BASE_TITLE_TOP - extra
+  TABS_TOP = BASE_TABS_TOP - extra
+  CONTENT_TOP = BASE_CONTENT_TOP - extra
+  TOTALTEXT_TOP = BASE_TOTALTEXT_TOP - extra
+  SETTINGSVIEW_TOP = BASE_SETTINGSVIEW_TOP - extra
+end
 local frame, charList, detail, detailGrid, detailTitle, detailSub, detailGold, detailLastSeen, progressBar,
       tabButtons, findBox, findHint, sortButton, totalText, overviewGrid
 local settingsView, settingsButton
 local oppInstallMsg
+-- Set by applySettings, read by positionColumns: under the native header
+-- the search bar centers on the right-hand (detail) pane instead of
+-- sitting beside our own title, and has to stay centered there across
+-- resizes too — same reason listW-dependent anchors live in positionColumns.
+local searchBarCentered = false
+-- Forward-declared: applySettings (defined next) calls this to reflow
+-- everything after setHeaderExtra changes the header's height; the real
+-- definition further down assigns into this same local instead of
+-- shadowing it with its own.
+local positionColumns
 -- Bundled into one table (one upvalue) rather than five separate locals —
 -- build() is already a very large closure, and Lua 5.1 caps a function at
 -- 60 upvalues; each extra top-level local referenced inside it counts.
@@ -1329,6 +1685,32 @@ local function selectedCharacter(list)
   return list[1]
 end
 
+-- Paints one tab button for its current state; shared by every refresh path
+-- (both tab loops in Panel.Refresh below) and by repaintTheme(), so a theme
+-- switch alone repaints them too. "Default" keeps the plain text + underline
+-- look; "Blizzard" draws each tab as a bordered box instead, filled gold
+-- with dark text when active. forceUnselected is for the "Find an item"
+-- search bar, which visually deselects every tab without changing cfg.tab.
+local function paintTabButton(b, forceUnselected)
+  local isSelected = not forceUnselected and b.key == cfg.tab
+  if cfg.settings.theme == "Blizzard" then
+    b.selected:Hide()
+    if b.SetBackdrop then
+      b:SetBackdropBorderColor(THEME.border[1], THEME.border[2], THEME.border[3], 1)
+      if isSelected then
+        b:SetBackdropColor(THEME.tabActiveBg[1], THEME.tabActiveBg[2], THEME.tabActiveBg[3], 0.95)
+        b.fs:SetTextColor(THEME.tabActiveText[1], THEME.tabActiveText[2], THEME.tabActiveText[3])
+      else
+        b:SetBackdropColor(0, 0, 0, 0.3)
+        b.fs:SetTextColor(0.7, 0.7, 0.72)
+      end
+    end
+  else
+    if b.SetBackdrop then b:SetBackdropColor(0, 0, 0, 0); b:SetBackdropBorderColor(0, 0, 0, 0) end
+    if isSelected then b.fs:SetTextColor(1, 1, 1); b.selected:Show() else b.fs:SetTextColor(0.6, 0.64, 0.72); b.selected:Hide() end
+  end
+end
+
 -- The persistent level/XP header shown above the tabs, for every tab.
 local function updateProgressBar(c)
   if c.maxLevel or c.xpDisabled or not c.xpMax or c.xpMax == 0 then
@@ -1347,6 +1729,12 @@ end
 
 function Panel.Refresh(keepScroll)
   if not frame or not frame:IsShown() then return end
+  listCol.viewToggle.Paint()
+  -- Built lazily here (not in build()) so this new widget never counts
+  -- toward build()'s own upvalue list — that closure sits right at Lua's
+  -- 60-upvalue ceiling already (see makeViewToggle's own history above).
+  listCol.gearView = listCol.gearView or gearPaperdoll(frame)
+  listCol.gearView.frame:Hide()
   local list = characters()
   local current = selectedCharacter(list)
   selected = current and current.guid
@@ -1394,11 +1782,20 @@ function Panel.Refresh(keepScroll)
       local label = b.label
       if b.key == "bags" and current then
         local used, bagTotal = bagUsedTotal(current)
-        if bagTotal > 0 then label = label .. "  " .. GREY .. used .. "/" .. bagTotal .. "|r" end
+        -- An inline colour code wins over the FontString's own SetTextColor,
+        -- so the active tab's own text colour has to be picked here too —
+        -- otherwise this suffix stays grey even when paintTabButton below
+        -- recolours the rest of the label.
+        local suffixColor = GREY
+        if b.key == cfg.tab and cfg.settings.theme == "Blizzard" then
+          local c = THEME.tabActiveText
+          suffixColor = ("|cff%02x%02x%02x"):format(c[1] * 255, c[2] * 255, c[3] * 255)
+        end
+        if bagTotal > 0 then label = label .. "  " .. suffixColor .. used .. "/" .. bagTotal .. "|r" end
       end
       b.fs:SetText(label)
       b:SetWidth(math.max(48, b.fs:GetStringWidth() + 16))
-      if b.key == cfg.tab then b.fs:SetTextColor(1, 1, 1); b.selected:Show() else b.fs:SetTextColor(0.6, 0.64, 0.72); b.selected:Hide() end
+      paintTabButton(b)
       if EUI_Skin and EUI_Skin.SetTabSelection then EUI_Skin.SetTabSelection(b, b.key == cfg.tab) end
     end
   end
@@ -1422,7 +1819,7 @@ function Panel.Refresh(keepScroll)
   -- overrides whatever tab is open, same as the desktop app.
   local query = findBox:GetText()
   if query ~= "" then
-    for _, b in pairs(tabButtons) do b.fs:SetTextColor(0.6, 0.64, 0.72); b.selected:Hide() end
+    for _, b in pairs(tabButtons) do paintTabButton(b, true) end
     overviewGrid.frame:Hide()
     detailGrid.scroll:Hide()
     progressBar:Hide()
@@ -1472,8 +1869,16 @@ function Panel.Refresh(keepScroll)
   end
   oppInstallMsg:Hide()
 
-  local GRID_TABS = { gear = true, bags = true, bank = true }
-  if GRID_TABS[cfg.tab] then
+  local GRID_TABS = { bags = true, bank = true }
+  if cfg.tab == "gear" then
+    overviewGrid.frame:Hide()
+    detail.scroll:Hide()
+    detailGrid.scroll:Hide()
+    listCol.gearView.frame:Show()
+    listCol.gearView.frame:ClearAllPoints()
+    listCol.gearView.frame:SetPoint("TOPLEFT", frame, "TOPLEFT", listW + 28, CONTENT_TOP)
+    listCol.gearView.SetGear(current, frame:GetWidth() - listW - 60)
+  elseif GRID_TABS[cfg.tab] then
     overviewGrid.frame:Hide()
     detail.scroll:Hide()
     detailGrid.scroll:Show()
@@ -1622,32 +2027,133 @@ local function dropdown(parent, width, visibleRows, getList, onSelect)
   return toggle
 end
 
+-- Repaints the handful of persistent widgets whose colour is normally set
+-- once at creation (everything else reads THEME fresh on every Panel.Refresh
+-- already). Cheap and small, so it's fine to call on every settings change
+-- rather than only when the theme itself changes.
+local function repaintTheme()
+  if listCol.divider then listCol.divider:SetColorTexture(THEME.border[1], THEME.border[2], THEME.border[3], 1) end
+  for _, b in ipairs(tabButtons or {}) do
+    b.selected:SetColorTexture(THEME.accent[1], THEME.accent[2], THEME.accent[3], 0.9)
+    paintTabButton(b)
+  end
+end
+
+-- How much to nudge the "Text size" setting up or down based on the
+-- window's own current size, so a bigger window shows visibly bigger text
+-- and rows (not just more of the same-size content with extra dead space
+-- around it), and a smaller one shrinks instead of just clipping. Purely
+-- additive on top of the user's own Text size slider; reflow() re-applies
+-- settings live while the resize grip is dragged, which re-runs this too.
+local function autoFontDelta()
+  if not frame then return 0 end
+  local scale = ((frame:GetWidth() / WIDTH) + (frame:GetHeight() / HEIGHT)) / 2
+  scale = math.max(0.8, math.min(scale, 1.6))
+  return math.floor((scale - 1) * 10 + 0.5)
+end
+
 local function applySettings()
   local o = cfg.settings
+  THEME = THEMES[o.theme] or THEMES.Default
   -- An explicit LibSharedMedia pick always wins; otherwise match EllesmereUI's
-  -- own font when it's skinning us, else the game's default.
+  -- own font when it's skinning us, else the Blizzard theme's own base UI
+  -- font, else the game's default.
   local fontPath = (LSM and o.fontStyle ~= "Default" and LSM:Fetch("font", o.fontStyle))
     or (EUI_Skin and EUI_Skin.GetFont())
+    or (o.theme == "Blizzard" and BLIZZARD_FONT)
     or nil
-  applyFonts(o.fontSize, fontPath)
+  applyFonts(o.fontSize + autoFontDelta(), fontPath)
   local barTexture = statusBarTexture()
   for _, bar in ipairs(StatusBars) do bar:SetStatusBarTexture(barTexture) end
   if not frame then return end
+  repaintTheme()
+  refitButtons()
+  -- The Blizzard theme shows the real in-game dialog border/background
+  -- instead of our own — an explicit LibSharedMedia border still wins over
+  -- it, same as it wins over the flat default border.
+  local useNativeBorder = o.theme == "Blizzard" and not EUI_Skin and not (LSM and o.borderStyle ~= "None")
+    and listCol.nativeBorder
+  if listCol.nativeBorder then
+    if useNativeBorder then listCol.nativeBorder:Show() else listCol.nativeBorder:Hide() end
+  end
+  -- The native frame has its own title/portrait/close button, so ours are
+  -- redundant under it — and the search bar moves from beside our title to
+  -- centered below the native one, same layout as the real bag window.
+  -- Everything below (tabs, grids, settings view, the "N characters" line)
+  -- shifts down to make room via setHeaderExtra + positionColumns.
+  if listCol.title then
+    if useNativeBorder then listCol.title:Hide() else listCol.title:Show() end
+  end
+  if listCol.close then
+    if useNativeBorder then listCol.close:Hide() else listCol.close:Show() end
+  end
+  -- The settings gear sits left of whichever close button is showing. The
+  -- native one is nested deeper (inside the native border's own frames),
+  -- so it's drawn above a plain sibling button at the default frame level —
+  -- raise the gear above it explicitly or the native close button covers it.
+  if settingsButton then
+    settingsButton:ClearAllPoints()
+    if useNativeBorder and listCol.nativeBorder then
+      settingsButton:SetPoint("RIGHT", listCol.nativeBorder.CloseButton, "LEFT", -4, 0)
+      settingsButton:SetFrameLevel(listCol.nativeBorder.CloseButton:GetFrameLevel() + 1)
+    else
+      settingsButton:SetPoint("RIGHT", listCol.close, "LEFT", -2, 0)
+    end
+  end
+  -- Fixed regardless of theme — only the window's style (background,
+  -- borders, fonts) should change between themes, never where things sit.
+  searchBarCentered = true
+  setHeaderExtra(useNativeBorder and 66 or 0)
+  positionColumns()
   -- EllesmereUI already painted the window's backdrop/border via S.Shell;
   -- don't fight it with our own flat or LibSharedMedia border.
   if frame.SetBackdrop and not EUI_Skin then
-    if LSM and o.borderStyle ~= "None" then
+    local borderTex = LSM and o.borderStyle ~= "None" and LSM:Fetch("border", o.borderStyle)
+    if borderTex then
       frame:SetBackdrop({
-        bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = LSM:Fetch("border", o.borderStyle),
+        bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = borderTex,
         edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 },
       })
       frame:SetBackdropBorderColor(1, 1, 1, 1)
-    else
+    elseif o.theme == "Blizzard" and not useNativeBorder then
+      -- Blizzard theme requested but the native border template isn't
+      -- available on this client (see nativeBorderOk) — fall back to the
+      -- real dialog art instead of our own flat backdrop.
+      frame:SetBackdrop(BLIZZARD_DIALOG_BACKDROP)
+      frame:SetBackdropBorderColor(1, 1, 1, 1)
+    elseif useNativeBorder then
       frame:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
       frame:SetBackdropBorderColor(THEME.border[1], THEME.border[2], THEME.border[3], 1)
+    else
+      -- Default theme's own long-standing flat backdrop — the real dialog
+      -- art isn't fully opaque (hence the opacity slider doing nothing
+      -- useful at 100%), so Default never uses it, only Blizzard does.
+      frame:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+      frame:SetBackdropBorderColor(0, 0, 0, 0)
     end
   end
-  if frame.SetBackdropColor and not EUI_Skin then frame:SetBackdropColor(0.05, 0.05, 0.07, o.opacity) end
+  if frame.SetBackdropColor and not EUI_Skin then
+    local hasLSMBorder = LSM and o.borderStyle ~= "None"
+    if not hasLSMBorder and o.theme == "Blizzard" and not useNativeBorder then
+      -- Real dialog art carries its own colour — tint it white so it shows
+      -- unmodified instead of getting double-darkened by THEME.bg.
+      frame:SetBackdropColor(1, 1, 1, o.opacity)
+    elseif useNativeBorder then
+      frame:SetBackdropColor(THEME.bg[1], THEME.bg[2], THEME.bg[3], o.opacity)
+    else
+      -- Default's own long-standing flat shade; also used for the Blizzard
+      -- theme when an explicit LSM border texture is chosen instead of the
+      -- native border or the dialog-art fallback.
+      local bg = (o.theme == "Blizzard" and hasLSMBorder) and THEME.bg or { 0.05, 0.05, 0.07 }
+      frame:SetBackdropColor(bg[1], bg[2], bg[3], o.opacity)
+    end
+  end
+  if useNativeBorder then
+    -- DialogBorderDarkTemplate is border art only, no opaque fill behind it,
+    -- so our own flat fill stays (at o.opacity) to make the window solid;
+    -- only the EDGE is zeroed, to avoid a second ring next to its own trim.
+    frame:SetBackdropBorderColor(0, 0, 0, 0)
+  end
   frame:SetScale(o.scale)
   frame:SetFrameStrata(o.strata)
   frame:SetClampedToScreen(o.clamp)
@@ -1748,8 +2254,13 @@ end
 
 local function buildSettingsView()
   local v = CreateFrame("Frame", nil, frame)
-  v:SetPoint("TOPLEFT", frame, "TOPLEFT", listW + 30, -110)
+  v:SetPoint("TOPLEFT", frame, "TOPLEFT", listW + 30, SETTINGSVIEW_TOP)
   v:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, 14)
+  -- Every control inside is at a fixed offset from the top, with no scroll
+  -- frame to shrink into — on a short window (or the taller Blizzard-theme
+  -- header) the bottom rows would otherwise draw past the window's own
+  -- edge and over whatever sits below it, instead of just disappearing.
+  if v.SetClipsChildren then v:SetClipsChildren(true) end
   v:Hide()
   local o = function() return cfg.settings end
   local controls = {}
@@ -1794,6 +2305,30 @@ local function buildSettingsView()
     for _, st in ipairs(STRATA) do if st.key == o().strata then layer:SetText(st.label) end end
   end })
 
+  -- Colour preset: recolours borders/accents/selection to a bundled look.
+  -- "Default" is this window's own flat theme; an explicit Border pick below
+  -- still overrides a preset's own border art.
+  local theme = dropdown(v, 210, 10, function() return THEME_ORDER end, function(name)
+    o().theme = name
+    -- "Match current UI" hands the window to EllesmereUI's own skin (today's
+    -- only supported provider); any other choice paints it ourselves, and
+    -- EllesmereUI's skin would otherwise draw over that and hide it.
+    o().useEUISkin = (name == "Match current UI")
+    applySettings()
+    Panel.Refresh(true)
+    v.Sync()
+  end)
+  theme:SetPoint("TOPLEFT", 0, -232)
+  theme:SetScript("OnEnter", function(self)
+    showTooltip(self, "Theme", "A bundled colour preset for the whole window. \"Blizzard\" matches the game's own default UI look. \"Match current UI\" instead hands the window to a skinning add-on you have installed — today that's EllesmereUI only; KkthnxUI and ElvUI aren't wired in yet, so it falls back to \"Default\" without EllesmereUI. Takes effect after /reload; a few buttons and tiles under \"Blizzard\" only pick up the new colours after /reload too.")
+  end)
+  theme:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  local themeLabel = v:CreateFontString(nil, "OVERLAY")
+  themeLabel:SetFontObject(GameFontHighlightSmall)
+  themeLabel:SetPoint("BOTTOMLEFT", theme, "TOPLEFT", 2, 3)
+  themeLabel:SetText("Theme")
+  add({ Sync = function() theme.fs:SetText(o().theme) end })
+
   -- Border and font come from LibSharedMedia, so any media pack another
   -- add-on (ElvUI, Ellesmere UI, a standalone shared-media library, ...)
   -- registers shows up here too — no per-add-on skin support needed.
@@ -1802,7 +2337,7 @@ local function buildSettingsView()
     applySettings()
     v.Sync()
   end)
-  border:SetPoint("TOPLEFT", 0, -232)
+  border:SetPoint("TOPLEFT", 0, -280)
   border:SetScript("OnEnter", function(self)
     showTooltip(self, "Border", "The window's edge texture. Shows anything another add-on has registered with LibSharedMedia, such as an ElvUI or Ellesmere UI skin pack."
       .. (EUI_Skin and " Ignored while \"Match EllesmereUI skin\" is on — that skin draws the border instead." or ""))
@@ -1819,7 +2354,7 @@ local function buildSettingsView()
     applySettings()
     v.Sync()
   end)
-  fontBtn:SetPoint("TOPLEFT", 0, -280)
+  fontBtn:SetPoint("TOPLEFT", 0, -328)
   fontBtn:SetScript("OnEnter", function(self)
     showTooltip(self, "Font", "The typeface used throughout the window, from any add-on's registered font pack.")
   end)
@@ -1835,7 +2370,7 @@ local function buildSettingsView()
     applySettings()
     v.Sync()
   end)
-  statusbarBtn:SetPoint("TOPLEFT", 0, -328)
+  statusbarBtn:SetPoint("TOPLEFT", 0, -376)
   statusbarBtn:SetScript("OnEnter", function(self)
     showTooltip(self, "Status bar", "The texture used for XP and rest bars. Shows anything another add-on has registered with LibSharedMedia, such as an ElvUI or kkthnxUI statusbar.")
   end)
@@ -1854,7 +2389,7 @@ local function buildSettingsView()
   -- RosterbookMailRunner.KIND_FILTERS rather than a second hardcoded list.
   if RosterbookMailRunner then
     local mailSettings = RosterbookMailRunner.Settings
-    heading("Mail", 0, -352)
+    heading("Mail", 0, -400)
     local bankAlt = dropdown(v, 210, 10, function()
       local names = { "None" }
       for _, c in ipairs(RosterbookMailRunner.OtherCharacters()) do names[#names + 1] = c.name end
@@ -1869,7 +2404,7 @@ local function buildSettingsView()
       end
       v.Sync()
     end)
-    bankAlt:SetPoint("TOPLEFT", 0, -376)
+    bankAlt:SetPoint("TOPLEFT", 0, -424)
     bankAlt:SetScript("OnEnter", function(self)
       showTooltip(self, "Bank alt", "The character other alts' usual mail categories (below) get sent to, when \"Send Usual\" is clicked in the mail panel beside the mailbox.")
     end)
@@ -1887,7 +2422,7 @@ local function buildSettingsView()
 
     local catLabel = v:CreateFontString(nil, "OVERLAY")
     catLabel:SetFontObject(GameFontHighlightSmall)
-    catLabel:SetPoint("TOPLEFT", 0, -412)
+    catLabel:SetPoint("TOPLEFT", 0, -460)
     catLabel:SetText("Usual categories")
 
     -- Same 2-column grid the mail panel itself uses, and the same
@@ -1899,7 +2434,7 @@ local function buildSettingsView()
       local row = math.floor((i - 1) / MAIL_COLS)
       add(checkbox(v, kind.label, "Mailed to the bank alt by \"Send Usual\" in the mail panel, without ticking it there every time.",
         function() return mailSettings().kinds[kind.key] end, function(val) mailSettings().kinds[kind.key] = val or nil end))
-        :SetPoint("TOPLEFT", col * MAIL_COL_WIDTH, -436 - row * MAIL_ROW_H)
+        :SetPoint("TOPLEFT", col * MAIL_COL_WIDTH, -484 - row * MAIL_ROW_H)
     end
   end
 
@@ -1919,12 +2454,6 @@ local function buildSettingsView()
   add(checkbox(v, "Show minimap button", "The minimap button opens this window. /rb and the add-on compartment always work.",
     function() return API.IsMinimapButtonShown() end, function(val) API.SetMinimapButtonShown(val) end))
     :SetPoint("TOPLEFT", x, -20 - #checks * 26)
-
-  if EllesmereUI and EllesmereUI.RegisterSkin then
-    add(checkbox(v, "Match EllesmereUI skin", "Use EllesmereUI's own artwork, borders and fonts instead of this window's built-in look. Takes effect after /reload.",
-      function() return o().useEUISkin end, function(val) o().useEUISkin = val end))
-      :SetPoint("TOPLEFT", x, -20 - (#checks + 1) * 26)
-  end
 
   local reset = button(v, "Reset position", 110, function()
     frame:ClearAllPoints()
@@ -1963,12 +2492,14 @@ local function savePosition()
 end
 
 -- Re-fits both panes (listW is a fixed fraction of the frame's own width,
--- not user-draggable) to the frame's current size. Called after the frame
--- itself resizes, live while dragging the resize grip.
+-- not user-draggable) to the frame's current size, and re-applies fonts
+-- for the new size (see autoFontDelta). Called after the frame itself
+-- resizes, live while dragging the resize grip.
 local reflowPending = false
 local function reflow()
   if not frame then return end
   updateListWidth()
+  applySettings()
   Panel.Refresh(true)
 end
 
@@ -1976,20 +2507,47 @@ end
 -- list itself, its column headers, the divider/split grip, and the first
 -- widget in each right-hand-pane row (the rest chain off that one). Called
 -- once at build time and again, live, while dragging the split grip.
-local function positionColumns()
+function positionColumns()
   if not frame then return end
-  charList.SetWidth(listW - 24)
-  charList.scroll:SetWidth(listW - 24)
+  totalText:ClearAllPoints()
+  totalText:SetPoint("TOPLEFT", 18, TOTALTEXT_TOP)
+  if findBox then
+    findBox:ClearAllPoints()
+    if searchBarCentered then
+      local detailCenterX = listW + (frame:GetWidth() - listW) / 2
+      findBox:SetPoint("TOP", frame, "TOPLEFT", detailCenterX, -78)
+    else
+      findBox:SetPoint("LEFT", listCol.title, "RIGHT", 18, 0)
+    end
+  end
+  -- Shrunk by CHAR_GRID_RIGHT_PAD so the scrollbar (anchored to the scroll
+  -- frame's own right edge) sits inset from the list/detail divider
+  -- instead of right against it.
+  charList.SetWidth(listW - 24 - CHAR_GRID_RIGHT_PAD)
+  charList.scroll:SetWidth(listW - 24 - CHAR_GRID_RIGHT_PAD)
+  -- Matches the character row's own icon/name indent math (see "character"
+  -- kind in SetRows) so the headers sit directly above their columns.
+  recalcCharCols(listW - 24 - CHAR_GRID_RIGHT_PAD)
+  listCol.classHeader:ClearAllPoints()
+  listCol.classHeader:SetPoint("BOTTOMLEFT", charList.scroll, "TOPLEFT", CHAR_COL.class.left + 4, 4)
+  listCol.classHeader:SetWidth(CHAR_COL.class.right - CHAR_COL.class.left - 4)
+  listCol.nameHeader:ClearAllPoints()
+  listCol.nameHeader:SetPoint("BOTTOMLEFT", charList.scroll, "TOPLEFT", CHAR_COL.name.left + NAME_LEFT_PAD, 4)
   listCol.levelHeader:ClearAllPoints()
-  listCol.levelHeader:SetPoint("BOTTOMRIGHT", charList.scroll, "TOPRIGHT", LEVEL_COL_X, 4)
+  listCol.levelHeader:SetPoint("BOTTOMLEFT", charList.scroll, "TOPLEFT", CHAR_COL.lvl.left, 4)
+  listCol.levelHeader:SetWidth(CHAR_COL.lvl.right - CHAR_COL.lvl.left - 6)
   listCol.profHeader:ClearAllPoints()
-  listCol.profHeader:SetPoint("BOTTOMRIGHT", charList.scroll, "TOPRIGHT", PROF_COL_X[1], 4)
+  listCol.profHeader:SetPoint("BOTTOMLEFT", charList.scroll, "TOPLEFT", CHAR_COL.prof.left + PROF_LEFT_PAD, 4)
+  listCol.profHeader:SetWidth(CHAR_COL.prof.right - CHAR_COL.prof.left - PROF_LEFT_PAD - 6)
   listCol.rxpHeader:ClearAllPoints()
-  listCol.rxpHeader:SetPoint("BOTTOMRIGHT", charList.scroll, "TOPRIGHT", RXP_COL_X, 4)
+  listCol.rxpHeader:SetPoint("BOTTOMLEFT", charList.scroll, "TOPLEFT", CHAR_COL.rxp.left, 4)
+  listCol.rxpHeader:SetWidth(CHAR_COL.rxp.right - CHAR_COL.rxp.left - 6)
   listCol.goldHeader:ClearAllPoints()
-  listCol.goldHeader:SetPoint("BOTTOMRIGHT", charList.scroll, "TOPRIGHT", GOLD_COL_X, 4)
+  listCol.goldHeader:SetPoint("BOTTOMLEFT", charList.scroll, "TOPLEFT", CHAR_COL.gold.left, 4)
+  listCol.goldHeader:SetWidth(CHAR_COL.gold.right - CHAR_COL.gold.left - 6)
   listCol.mailHeader:ClearAllPoints()
-  listCol.mailHeader:SetPoint("BOTTOMRIGHT", charList.scroll, "TOPRIGHT", MAIL_COL_X, 4)
+  listCol.mailHeader:SetPoint("BOTTOMLEFT", charList.scroll, "TOPLEFT", CHAR_COL.mail.left, 4)
+  listCol.mailHeader:SetWidth(CHAR_COL.mail.right - CHAR_COL.mail.left - 6)
   listCol.divider:ClearAllPoints()
   listCol.divider:SetPoint("TOPLEFT", listW + 14, -40)
   listCol.divider:SetPoint("BOTTOMLEFT", listW + 14, 12)
@@ -2004,7 +2562,7 @@ local function positionColumns()
   oppInstallMsg:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -32, CONTENT_TOP)
   if settingsView then
     settingsView:ClearAllPoints()
-    settingsView:SetPoint("TOPLEFT", frame, "TOPLEFT", listW + 30, -110)
+    settingsView:SetPoint("TOPLEFT", frame, "TOPLEFT", listW + 30, SETTINGSVIEW_TOP)
     settingsView:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, 14)
   end
 end
@@ -2060,6 +2618,30 @@ local function build()
   end
 
   frame = tryCreate("Frame", "RosterbookPanel", UIParent, "BackdropTemplate")
+  -- The same frame Blizzard's own Combined Backpack is built from — real
+  -- NineSlice border, flat dialog background, portrait circle top-left and
+  -- a native red-X close button — laid over our own flat backdrop, shown
+  -- only by the Blizzard theme (see applySettings). Our own tabs/content
+  -- still draw on top of this child frame; only the title bar and close
+  -- button are replaced by its own (hidden/shown together, below).
+  local nativeBorderOk
+  listCol.nativeBorder, nativeBorderOk = tryCreate("Frame", nil, frame, "PortraitFrameFlatTemplate")
+  if nativeBorderOk then
+    listCol.nativeBorder:SetAllPoints(frame)
+    listCol.nativeBorder.PortraitContainer.portrait:SetTexture("Interface\\Icons\\INV_Misc_Bag_08")
+    listCol.nativeBorder.TitleContainer.TitleText:SetText("RosterBook")
+    listCol.nativeBorder.CloseButton:SetScript("OnClick", function() frame:Hide() end)
+    -- The template's own backdrop region is mouse-enabled over the whole
+    -- window, blocking drag/resize on the real frame underneath; disabling
+    -- it on the border itself leaves the CloseButton (its own child) click
+    -- still working since child mouse state is independent of the parent's.
+    listCol.nativeBorder:EnableMouse(false)
+    listCol.nativeBorder:Hide()
+  else
+    -- Template doesn't exist on this client — nothing to show; applySettings
+    -- falls back to the hand-painted border (see BLIZZARD_DIALOG_BACKDROP).
+    listCol.nativeBorder = nil
+  end
   frame:SetSize(cfg.size[1] or WIDTH, cfg.size[2] or HEIGHT)
   -- Bootstrap value: detailMinWidth is still just MIN_DETAIL_W here (the
   -- tab row isn't built yet), so this gets refined by recalcDetailMinWidth
@@ -2092,6 +2674,7 @@ local function build()
   local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
   title:SetPoint("TOPLEFT", 16, -14)
   title:SetText(ACCENT_HEX .. "RosterBook|r")
+  listCol.title = title
 
   -- A plain "x", not UIPanelCloseButton, so a button-reskinning add-on has
   -- no stock close-button texture of ours to recolour.
@@ -2107,6 +2690,7 @@ local function build()
   close.hl:SetColorTexture(1, 1, 1, 0.1)
   close:SetScript("OnClick", function() frame:Hide() end)
   if EUI_Skin then EUI_Skin.CloseButton(close); closeFs:Hide() end
+  listCol.close = close
 
   local resizeGrip = CreateFrame("Button", nil, frame)
   resizeGrip:SetSize(16, 16)
@@ -2140,7 +2724,7 @@ local function build()
   -- same top-to-bottom order as the desktop app's sidebar.
   totalText = frame:CreateFontString(nil, "OVERLAY")
   totalText:SetFontObject(Fonts.row)
-  totalText:SetPoint("TOPLEFT", 18, -40)
+  totalText:SetPoint("TOPLEFT", 18, TOTALTEXT_TOP)
   totalText:SetJustifyH("LEFT")
 
   sortButton = button(frame, "Sort", 120, function()
@@ -2156,7 +2740,7 @@ local function build()
   charList = rowList(frame, listW - 24)
   charList.scroll:SetPoint("TOPLEFT", sortButton, "BOTTOMLEFT", 4, -22)
   charList.scroll:SetPoint("BOTTOMLEFT", 14, 12)
-  charList.scroll:SetWidth(listW - 24)
+  charList.scroll:SetWidth(listW - 24 - CHAR_GRID_RIGHT_PAD)
   if EUI_Skin and charList.scroll.ScrollBar then EUI_Skin.ScrollBar(charList.scroll.ScrollBar) end
 
   -- Column headers for the RXP/Gold/mail columns each row's bottom line
@@ -2164,41 +2748,70 @@ local function build()
   -- themselves. Positioned (along with the divider and everything on the
   -- right-hand side) by positionColumns(), below, since they all shift
   -- together whenever listW is re-derived.
+  listCol.classHeader = frame:CreateFontString(nil, "OVERLAY")
+  listCol.classHeader:SetFontObject(Fonts.row)
+  listCol.classHeader:SetJustifyH("LEFT")
+  listCol.classHeader:SetWordWrap(false)
+  listCol.classHeader:SetTextColor(0.6, 0.64, 0.72)
+  listCol.classHeader:SetText("Class")
+
+  listCol.nameHeader = frame:CreateFontString(nil, "OVERLAY")
+  listCol.nameHeader:SetFontObject(Fonts.row)
+  listCol.nameHeader:SetJustifyH("LEFT")
+  listCol.nameHeader:SetWordWrap(false)
+  listCol.nameHeader:SetTextColor(0.6, 0.64, 0.72)
+  listCol.nameHeader:SetText("Name")
+
   listCol.levelHeader = frame:CreateFontString(nil, "OVERLAY")
   listCol.levelHeader:SetFontObject(Fonts.row)
   listCol.levelHeader:SetJustifyH("RIGHT")
+  listCol.levelHeader:SetWordWrap(false)
   listCol.levelHeader:SetTextColor(0.6, 0.64, 0.72)
-  listCol.levelHeader:SetText("Lvl")
+  listCol.levelHeader:SetText("Level")
 
   listCol.profHeader = frame:CreateFontString(nil, "OVERLAY")
   listCol.profHeader:SetFontObject(Fonts.row)
-  listCol.profHeader:SetJustifyH("RIGHT")
+  listCol.profHeader:SetJustifyH("LEFT")
+  -- Word wrap would push the whole string onto a second line that grows
+  -- upward off its BOTTOMLEFT anchor (looking like it floats a row above
+  -- everything else) whenever "Profession" doesn't fit the column; clip
+  -- it instead of wrapping it.
+  listCol.profHeader:SetWordWrap(false)
   listCol.profHeader:SetTextColor(0.6, 0.64, 0.72)
-  listCol.profHeader:SetText("Prof")
+  listCol.profHeader:SetText("Profession")
 
   listCol.rxpHeader = frame:CreateFontString(nil, "OVERLAY")
   listCol.rxpHeader:SetFontObject(Fonts.row)
   listCol.rxpHeader:SetJustifyH("RIGHT")
+  listCol.rxpHeader:SetWordWrap(false)
   listCol.rxpHeader:SetTextColor(0.6, 0.64, 0.72)
   listCol.rxpHeader:SetText("RXP")
 
   listCol.goldHeader = frame:CreateFontString(nil, "OVERLAY")
   listCol.goldHeader:SetFontObject(Fonts.row)
   listCol.goldHeader:SetJustifyH("RIGHT")
+  listCol.goldHeader:SetWordWrap(false)
   listCol.goldHeader:SetTextColor(0.6, 0.64, 0.72)
   listCol.goldHeader:SetText("Gold")
 
-  listCol.mailHeader = frame:CreateTexture(nil, "OVERLAY")
-  listCol.mailHeader:SetSize(14, 14)
-  listCol.mailHeader:SetTexture("Interface\\Icons\\INV_Letter_15")
-  listCol.mailHeader:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-  listCol.mailHeader:SetDesaturated(true)
-  listCol.mailHeader:SetAlpha(0.6)
+  listCol.mailHeader = frame:CreateFontString(nil, "OVERLAY")
+  listCol.mailHeader:SetFontObject(Fonts.row)
+  listCol.mailHeader:SetJustifyH("CENTER")
+  listCol.mailHeader:SetWordWrap(false)
+  listCol.mailHeader:SetTextColor(0.6, 0.64, 0.72)
+  listCol.mailHeader:SetText("Mail")
 
   -- Purely a visual divider — listW isn't user-draggable, so there's
   -- nothing to grab here (see LIST_RATIO/updateListWidth): resize the
   -- whole window instead, which grows or shrinks both panes together.
-  listCol.divider = frame:CreateTexture(nil, "ARTWORK")
+  -- On its own child frame (not a texture directly on `frame`) so it can
+  -- out-rank the native border frame above: a child frame's own layers
+  -- always draw above its parent's, regardless of draw-layer, so a plain
+  -- texture on `frame` itself would stay hidden under the border's art;
+  -- here, created after it, same default level, it wins on tie-break.
+  local dividerFrame = CreateFrame("Frame", nil, frame)
+  dividerFrame:SetAllPoints(frame) -- keeps the divider's own anchors (below) in `frame`'s own coordinate space
+  listCol.divider = dividerFrame:CreateTexture(nil, "ARTWORK")
   listCol.divider:SetColorTexture(THEME.border[1], THEME.border[2], THEME.border[3], 1)
   listCol.divider:SetWidth(1)
 
@@ -2207,9 +2820,16 @@ local function build()
   local prev
   for _, t in ipairs(TAB_ORDER) do
     -- Plain text + underline, not UIPanelButtonTemplate, so a button-reskinning
-    -- add-on has no stock button texture of ours to recolour.
-    local b = CreateFrame("Button", nil, frame)
+    -- add-on has no stock button texture of ours to recolour. BackdropTemplate
+    -- is only actually drawn on by paintTabButton() under the Blizzard theme;
+    -- every other theme leaves this backdrop fully transparent.
+    local b = tryCreate("Button", nil, frame, "BackdropTemplate")
     b:SetHeight(22)
+    if b.SetBackdrop then
+      b:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+      b:SetBackdropColor(0, 0, 0, 0)
+      b:SetBackdropBorderColor(0, 0, 0, 0)
+    end
     b.fs = b:CreateFontString(nil, "OVERLAY")
     b.fs:SetFontObject(Fonts.row)
     b.fs:SetPoint("CENTER")
@@ -2280,11 +2900,18 @@ local function build()
   progressBar.right:SetTextColor(0.6, 0.64, 0.72)
   progressBar.right:SetPoint("TOPRIGHT", progressBar.bar, "BOTTOMRIGHT", 0, -3)
 
+  -- Sits in the gap opened up above (see BASE_TABS_TOP), right under the
+  -- "rested" text and right-aligned with the tab row below it, so it reads
+  -- as belonging to the tabs/grid rather than the gold/rested header.
+  listCol.viewToggle = makeViewToggle(frame)
+  listCol.viewToggle:SetPoint("TOPRIGHT", progressBar.right, "BOTTOMRIGHT", 0, -6)
+
   -- A standing search bar next to the title, not a tab: typing in it
   -- overrides whatever tab is open with cross-character results, like the
   -- desktop app's search field.
   findBox = tryCreate("EditBox", nil, frame, "InputBoxTemplate")
-  findBox:SetSize(220, 26)
+  findBox:SetSize(330, 39) -- 50% bigger than the template's own 220x26
+  findBox:SetFontObject(Fonts.row) -- matches the hint text, and scales with it (see autoFontDelta)
   findBox:SetAutoFocus(false)
   -- Anchored off the title's own right edge (not fixed numbers), so it sits
   -- right next to "RosterBook" and shares its vertical centre.
@@ -2298,6 +2925,11 @@ local function build()
   findHint:SetFontObject(Fonts.row)
   findHint:SetTextColor(0.5, 0.54, 0.6)
   findHint:SetPoint("LEFT", findIcon, "RIGHT", 4, 0)
+  -- Clipped to the box's own right edge (not left to grow freely) and never
+  -- wrapped, so a bigger box or a bigger auto-scaled font (see
+  -- autoFontDelta) never pushes this placeholder text outside the box.
+  findHint:SetPoint("RIGHT", findBox, "RIGHT", -6, 0)
+  findHint:SetWordWrap(false)
   findHint:SetText("Find an item on any character")
   local function syncFindHint() if findBox:GetText() == "" then findHint:Show() else findHint:Hide() end end
   findBox:SetScript("OnTextChanged", function() syncFindHint(); Panel.Refresh() end)

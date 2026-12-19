@@ -85,6 +85,13 @@ local candidates = {} -- itemId -> row state
 local order = {}       -- itemIds, display order
 local Refresh -- forward-declared; defined in the UI section below
 
+-- Forward-declared (real definitions are in the scan section below): a live
+-- search has to know whether a full scan is currently paging, so it can
+-- skip waiting on the shared throttle gate instead of losing every race to
+-- the scan's own page requests (see Research()'s Send() below).
+local SCAN_RUNNING = "running"
+local scanState
+
 local function NewCandidate(itemId, name, icon, quality, value)
   return {
     itemId = itemId,
@@ -124,10 +131,25 @@ local function Research(itemId, attempt)
 
   local function Send()
     if c.searchToken ~= token then return end -- superseded by a newer Research() call
-    if not C_AuctionHouse.IsThrottledMessageSystemReady() then
+    -- While a full scan is paging, it re-requests the next page the instant
+    -- the throttle frees up — so waiting here for IsThrottledMessageSystemReady()
+    -- loses that race almost every time, and a live check (so buying) never
+    -- got to run until the scan finished. The client queues a message sent
+    -- while throttled and sends it as soon as a slot opens on its own, so
+    -- there's nothing to gain by waiting for one locally — just send it, the
+    -- same fix the reference sniping add-on's own Buy flow uses.
+    if not C_AuctionHouse.IsThrottledMessageSystemReady() and scanState ~= SCAN_RUNNING then
       C_Timer.After(0.25, Send)
       return
     end
+    c.resend = Send -- AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED below calls this to resend at once
+    -- One call covers both kinds: the client itself decides whether to answer
+    -- with ITEM_SEARCH_RESULTS_UPDATED or COMMODITY_SEARCH_RESULTS_UPDATED,
+    -- based on the item itself — confirmed against Auctionator's own
+    -- SendSearchQueryByItemKey wrapper, which never calls
+    -- SendCommoditySearchQuery either. An earlier version of this file guessed
+    -- otherwise (routing commodities through SendCommoditySearchQuery) and
+    -- that was itself the bug: it never got a commodity to answer at all.
     C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(itemId), {}, true) -- separateOwnerItems
     C_Timer.After(SEARCH_TIMEOUT, function()
       if c.searchToken ~= token or c.state ~= "searching" then return end -- already answered
@@ -147,15 +169,26 @@ end
 -- ---------------------------------------------------------------------------
 
 local function ReadCommodity(c)
-  local units, worth = 0, c.value
+  local units, cost, worth = 0, 0, c.value
   local cheapest
+  -- Capped to what's actually affordable: a cheap, heavily-stocked commodity
+  -- (herbs, ore, cloth) can have thousands of units under margin, and buying
+  -- every one of them quotes a total well past current gold. Without this
+  -- cap, StartCommoditiesPurchase always quoted more than GetMoney(), so
+  -- COMMODITY_PRICE_UPDATED's own budget check (below) silently cancelled
+  -- the purchase every time — "Buy top deal" looked like it did nothing.
+  local budget = GetMoney()
   local n = C_AuctionHouse.GetNumCommoditySearchResults(c.itemId)
   for i = 1, n do
     local r = C_AuctionHouse.GetCommoditySearchResultInfo(c.itemId, i)
     if r and not r.containsOwnerItem then
       cheapest = cheapest or r.unitPrice
       if r.unitPrice <= worth * MARGIN then
-        units = units + r.quantity
+        local affordable = math.min(r.quantity, math.floor((budget - cost) / r.unitPrice))
+        if affordable <= 0 then break end
+        units = units + affordable
+        cost = cost + affordable * r.unitPrice
+        if affordable < r.quantity then break end -- ran out of budget partway through this row
       else
         break -- sorted cheapest-first; nothing further qualifies
       end
@@ -297,7 +330,48 @@ end
 -- ---------------------------------------------------------------------------
 
 local active -- itemId of the one candidate currently mid-purchase, or nil
-local pendingItemPurchase -- { itemId, auctionID, quantity } for an item-lot buy awaiting confirmation
+local pendingItemPurchase -- { itemId, auctionID, quantity, price, value } for an item-lot buy awaiting confirmation
+local moneyBeforePurchase -- GetMoney() right before the purchase call that's in flight, or nil
+
+-- Running session total — the reference sniping add-on (Profiteer) keeps
+-- exactly this and shows it live; ours tallies the same way, into the Snipe
+-- tab's own status line (see sessionText in CreateTab/Refresh below).
+local sessionBought, sessionSpent, sessionProfit = 0, 0, 0
+
+local function RecordPurchase(spent, profit)
+  sessionBought = sessionBought + 1
+  sessionSpent = sessionSpent + spent
+  sessionProfit = sessionProfit + profit
+  Refresh()
+end
+
+-- How long to wait for a commodity quote/purchase reply before giving up on
+-- it and re-checking the item instead. COMMODITY_PRICE_UPDATED,
+-- COMMODITY_PRICE_UNAVAILABLE and COMMODITY_PURCHASE_SUCCEEDED/FAILED all
+-- share the same silent-drop risk as the search events Research() already
+-- has a timeout for (see top-of-file comment) — without one here, a single
+-- dropped reply left "quoting"/"purchasing" stuck forever: active never
+-- clears, so every further click (including "Buy top deal") on *any* item
+-- became a no-op.
+local PURCHASE_TIMEOUT = 5
+
+-- cancelQuote: only true for the "quoting" stage, where nothing has been
+-- committed yet so CancelCommoditiesPurchase is the right cleanup. By the
+-- "purchasing" stage ConfirmCommoditiesPurchase has already been sent —
+-- cancelling there would be meaningless (and the purchase may in fact have
+-- gone through with only the confirming event dropped) — so that stage just
+-- re-checks and moves on, same as the item-lot buy's own fallback timer.
+local function WatchCommodityStage(itemId, state, cancelQuote)
+  C_Timer.After(PURCHASE_TIMEOUT, function()
+    local c = candidates[itemId]
+    if c and c.state == state and active == itemId then
+      if cancelQuote then C_AuctionHouse.CancelCommoditiesPurchase() end
+      active = nil
+      Research(itemId)
+      Refresh()
+    end
+  end)
+end
 
 local function Buy_OnClick(itemId)
   local c = candidates[itemId]
@@ -312,12 +386,15 @@ local function Buy_OnClick(itemId)
     C_AuctionHouse.StartCommoditiesPurchase(c.itemId, c.units)
     active = itemId
     c.state = "quoting"
+    WatchCommodityStage(itemId, "quoting", true)
   elseif c.kind == "item" and c.lots[1] then
     local lot = c.lots[1]
+    moneyBeforePurchase = GetMoney() -- PLAYER_MONEY below uses this to confirm the buy without waiting on AH events
     C_AuctionHouse.PlaceBid(lot.auctionID, lot.price) -- the buyout price buys it outright
     active = itemId
     c.state = "purchasing"
-    pendingItemPurchase = { itemId = itemId, auctionID = lot.auctionID, quantity = lot.quantity }
+    pendingItemPurchase = { itemId = itemId, auctionID = lot.auctionID, quantity = lot.quantity,
+      price = lot.price, value = c.value }
     C_Timer.After(2, function()
       if c.state == "purchasing" and active == itemId then
         active = nil
@@ -331,8 +408,10 @@ end
 local function Confirm_OnClick(itemId)
   local c = candidates[itemId]
   if not c or active ~= itemId or c.state ~= "confirm" then return end
+  moneyBeforePurchase = GetMoney() -- PLAYER_MONEY below uses this to confirm the buy without waiting on AH events
   C_AuctionHouse.ConfirmCommoditiesPurchase(c.itemId, c.units)
   c.state = "purchasing"
+  WatchCommodityStage(itemId, "purchasing", false)
   Refresh()
 end
 
@@ -388,9 +467,7 @@ local function PassesFilter(c)
 end
 
 -- The first candidate, in rank order, that isn't known to have nothing left
--- to buy and clears the profit filter — what "Buy top deal" acts on, so
--- repeatedly pressing it works through the ranked list without the player
--- hunting for rows themselves.
+-- to buy and clears the profit filter.
 local function TopCandidate()
   for _, itemId in ipairs(order) do
     local c = candidates[itemId]
@@ -398,6 +475,26 @@ local function TopCandidate()
       return itemId
     end
   end
+end
+
+-- "Buy top deal" acts on this, not a fresh TopCandidate() every time: while
+-- a scan is still running, every new page re-sorts `order` by profit (see
+-- ResortCapAndRefresh), so the single highest-ranked item can keep changing
+-- every second or two. Recomputing the top candidate on every click and
+-- every Refresh() meant the item being checked kept getting swapped out
+-- from under the check/buy flow before it ever finished — exactly the
+-- reference sniping add-on's own reason for keeping a sticky `target`
+-- instead of its sort order's current #1 (see its Buy.lua Next()/NextAt()).
+-- Only advances once the locked item itself is actually done (bought out,
+-- empty, or filtered out) — a re-sort that merely moves it down the list
+-- doesn't knock it loose.
+local topTarget
+local function CurrentTopTarget()
+  local c = topTarget and candidates[topTarget]
+  if not (c and c.state ~= "empty" and PassesFilter(c)) then
+    topTarget = TopCandidate()
+  end
+  return topTarget
 end
 
 -- ---------------------------------------------------------------------------
@@ -412,8 +509,8 @@ end
 -- a purchase.
 -- ---------------------------------------------------------------------------
 
-local SCAN_IDLE, SCAN_RUNNING = "idle", "running"
-local scanState = SCAN_IDLE
+local SCAN_IDLE = "idle"
+scanState = SCAN_IDLE
 local browseItems   -- itemId -> { price, onSale }
 local pendingLoad    -- itemId -> true, vendor price not loaded yet
 local loadTickerRunning = false
@@ -729,6 +826,14 @@ local function UpdateRow(row, c)
   row.button:SetText(label)
 end
 
+-- Appended to the top-deal status line so the running session total is
+-- always visible without its own row (see RecordPurchase above).
+local function SessionSummary()
+  if sessionBought == 0 then return "" end
+  return ("  |  this session: %d bought, %s spent, %s profit"):format(
+    sessionBought, FormatMoney(sessionSpent), FormatMoney(sessionProfit))
+end
+
 Refresh = function()
   if not scrollChild then return end
   local shown = 0
@@ -754,17 +859,18 @@ Refresh = function()
   scrollChild:SetHeight(math.max(1, shown * ROW_HEIGHT))
 
   if topDealButton then
-    local itemId = TopCandidate()
+    local itemId = CurrentTopTarget()
     local c = itemId and candidates[itemId]
     topDealButton:SetEnabled(c ~= nil and (active == nil or active == itemId))
+    local summary = SessionSummary()
     if not c then
-      topDealStatus:SetText("no deals found")
+      topDealStatus:SetText("no deals found" .. summary)
     elseif c.state == "ready" then
-      topDealStatus:SetText(("next: %s — %s"):format(c.name or ("Item #" .. c.itemId), FormatMoney(c.value)))
+      topDealStatus:SetText(("next: %s — %s%s"):format(c.name or ("Item #" .. c.itemId), FormatMoney(c.value), summary))
     elseif c.state == "confirm" then
-      topDealStatus:SetText(("confirm buying %s"):format(c.name or ("Item #" .. c.itemId)))
+      topDealStatus:SetText(("confirm buying %s%s"):format(c.name or ("Item #" .. c.itemId), summary))
     else
-      topDealStatus:SetText(("next: %s — click to check it first"):format(c.name or ("Item #" .. c.itemId)))
+      topDealStatus:SetText(("next: %s — click to check it first%s"):format(c.name or ("Item #" .. c.itemId), summary))
     end
     -- Pre-warms the top of the list in the background (a live search isn't
     -- purchase-protected, only the buy call itself is) so "Buy top deal" is
@@ -802,7 +908,7 @@ local function CreateTab(parent)
   topDealButton:SetText("Buy top deal")
   topDealButton:SetPoint("TOPLEFT", scanButton, "BOTTOMLEFT", 0, -6)
   topDealButton:SetScript("OnClick", function()
-    local itemId = TopCandidate()
+    local itemId = CurrentTopTarget()
     if itemId then ClickCandidate(itemId) end
   end)
 
@@ -924,6 +1030,7 @@ for _, e in ipairs({
   "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED",
   "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
   "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED",
+  "PLAYER_MONEY",
   "MERCHANT_SHOW",
   "MERCHANT_CLOSED",
 }) do
@@ -946,6 +1053,17 @@ local function OnEvent(_, event, ...)
     local itemKey = ...
     local c = itemKey and candidates[itemKey.itemID]
     if c and c.state == "searching" then
+      -- This event can fire once with nothing in it yet, before the real
+      -- page of results arrives — confirmed against the reference sniping
+      -- add-on's own Buy flow, which guards against exactly this. Without
+      -- the guard, that empty firing got read as "nothing for sale" and
+      -- flipped the row to "empty" immediately; the real results that
+      -- followed were then ignored outright, since by then c.state was no
+      -- longer "searching" — Check looked like it never found anything.
+      if C_AuctionHouse.GetNumItemSearchResults(itemKey) == 0
+        and not (C_AuctionHouse.HasFullItemSearchResults and C_AuctionHouse.HasFullItemSearchResults(itemKey)) then
+        return
+      end
       ReadItemLots(c)
       -- A pending item-lot buy resolves here, not at the purchase call
       -- itself: if the lot we bid on is simply gone, the bid went through.
@@ -957,6 +1075,7 @@ local function OnEvent(_, event, ...)
         end
         if not stillThere then
           MarkForSale(pending.itemId, pending.quantity)
+          RecordPurchase(pending.price, pending.value * pending.quantity - pending.price)
         end
         pendingItemPurchase = nil
       end
@@ -967,6 +1086,11 @@ local function OnEvent(_, event, ...)
     local itemId = ...
     local c = itemId and candidates[itemId]
     if c and c.state == "searching" then
+      -- Same interim-empty-firing guard as ITEM_SEARCH_RESULTS_UPDATED above.
+      if C_AuctionHouse.GetNumCommoditySearchResults(itemId) == 0
+        and not (C_AuctionHouse.HasFullCommoditySearchResults and C_AuctionHouse.HasFullCommoditySearchResults(itemId)) then
+        return
+      end
       ReadCommodity(c)
       Refresh()
     end
@@ -977,8 +1101,14 @@ local function OnEvent(_, event, ...)
       local _, totalPrice = ...
       if totalPrice and totalPrice <= c.value * MARGIN * c.units and totalPrice <= GetMoney() then
         c.unitPrice = math.floor(totalPrice / c.units)
+        c.quotedTotal = totalPrice -- exact spend, for the running session total below
         c.state = "confirm"
       else
+        -- Printed rather than left silent: a cancelled quote used to look
+        -- exactly like "Buy top deal did nothing", with no way to tell a
+        -- real failure from the player just not having clicked hard enough.
+        print(("|cffff9900[RosterbookSnipe]|r %s: quote of %s for %d wasn't cheap enough or cost more than you have - rechecking."):format(
+          c.name or ("Item #" .. c.itemId), FormatMoney(totalPrice or 0), c.units))
         C_AuctionHouse.CancelCommoditiesPurchase()
         active = nil
         Research(c.itemId)
@@ -999,14 +1129,55 @@ local function OnEvent(_, event, ...)
     if c and c.state == "purchasing" then
       if event == "COMMODITY_PURCHASE_SUCCEEDED" then
         MarkForSale(c.itemId, c.units)
+        local spent = c.quotedTotal or (c.unitPrice * c.units)
+        RecordPurchase(spent, c.value * c.units - spent)
       end
       active = nil
       Research(c.itemId)
       Refresh()
     end
 
+  elseif event == "PLAYER_MONEY" then
+    -- The surest, fastest sign a purchase actually went through — gold
+    -- leaving the bags happens the instant the server accepts the purchase,
+    -- same insight the reference sniping add-on's own Buy flow uses, rather
+    -- than waiting on COMMODITY_PURCHASE_SUCCEEDED or the lot-gone recheck,
+    -- either of which can lag behind (or, per the top-of-file timeout
+    -- comments, simply get dropped) during heavy scan traffic.
+    local c = active and candidates[active]
+    if c and c.state == "purchasing" and moneyBeforePurchase then
+      local spentSoFar = moneyBeforePurchase - GetMoney()
+      if c.kind == "commodity" then
+        local expected = c.quotedTotal or (c.unitPrice * c.units)
+        if spentSoFar >= expected * 0.5 then
+          moneyBeforePurchase = nil
+          MarkForSale(c.itemId, c.units)
+          RecordPurchase(expected, c.value * c.units - expected)
+          active = nil
+          Research(c.itemId)
+          Refresh()
+        end
+      elseif pendingItemPurchase and pendingItemPurchase.itemId == active
+        and spentSoFar >= pendingItemPurchase.price * 0.5 then
+        local pending = pendingItemPurchase
+        moneyBeforePurchase, pendingItemPurchase = nil, nil
+        MarkForSale(pending.itemId, pending.quantity)
+        RecordPurchase(pending.price, pending.value * pending.quantity - pending.price)
+        active = nil
+        Research(pending.itemId)
+        Refresh()
+      end
+    end
+
   elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
     if scanState == SCAN_RUNNING then RequestMoreThrottled() end
+    -- Any live search queued during heavy scan traffic can be the one that
+    -- gets dropped (not just the scan's own page request) — resend it right
+    -- away instead of leaving it to time out after SEARCH_TIMEOUT seconds,
+    -- same as the reference sniping add-on's own Buy flow does.
+    for _, c in pairs(candidates) do
+      if c.state == "searching" and c.resend then c.resend() end
+    end
 
   elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
     if scanState ~= SCAN_RUNNING then return end
